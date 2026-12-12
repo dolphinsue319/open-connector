@@ -1,5 +1,6 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { createHash } from "node:crypto";
@@ -11,14 +12,12 @@ import {
   optionalScalarString,
   optionalString,
 } from "../../core/cast.ts";
+import { revokeAccessToken } from "../gmail/shared/revocation.ts";
 import { googleJsonRequest, googleRequest } from "../googledrive/runtime-request.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  ProviderRequestError,
-  requireOAuthCredential,
-  requiredInputString,
-} from "../provider-runtime.ts";
+import { requireOAuthCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError, requiredInputString } from "../provider-runtime.ts";
 import { googleAdsScope } from "./scopes.ts";
 
 export const googleAdsApiBaseUrl = "https://googleads.googleapis.com/v25";
@@ -882,3 +881,5 @@ function parseScopeString(value: unknown): string[] {
   const scope = optionalString(value);
   return scope ? scope.split(/\s+/).filter((item) => item === googleAdsScope) : [];
 }
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

@@ -1,14 +1,11 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
 import { queryParams } from "../../core/request.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  providerUserAgent,
-  ProviderRequestError,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerUserAgent, ProviderRequestError } from "../provider-runtime.ts";
 
 const service = "featurebase";
 const featurebaseApiBaseUrl = "https://do.featurebase.app";
@@ -87,7 +84,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: "api_key",
         displayName: "Featurebase API Key",
       },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl: featurebaseApiBaseUrl,
         apiVersion: featurebaseApiVersion,
@@ -242,8 +238,8 @@ function buildContactBody(input: Record<string, unknown>): Record<string, unknow
 
 function featurebaseHeaders(apiKey: string): Record<string, string> {
   return {
-    authorization: `Bearer ${apiKey}`,
-    accept: "application/json",
+    "authorization": `Bearer ${apiKey}`,
+    "accept": "application/json",
     "user-agent": providerUserAgent,
   };
 }

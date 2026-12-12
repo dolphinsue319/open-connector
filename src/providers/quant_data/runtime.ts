@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { looseArray, optionalRecord, optionalString } from "../../core/cast.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
@@ -71,7 +72,6 @@ export async function validateQuantDataCredential(
   });
   return {
     profile: { accountId: "quant-data", displayName: "Quant Data API Key" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: quantDataApiBaseUrl, validationEndpoint: endpointByAction.get_gainers_losers },
   };
 }
@@ -88,8 +88,8 @@ async function requestQuantDataJson(input: {
     const response = await input.fetcher(`${quantDataApiBaseUrl}${input.path}`, {
       method: "POST",
       headers: {
-        accept: "application/json",
-        authorization: `Bearer ${input.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Bearer ${input.apiKey}`,
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

@@ -1,13 +1,12 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { createHash } from "node:crypto";
 import { optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createProviderTimeout,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   isAbortLikeError,
   providerUserAgent,
   ProviderRequestError,
@@ -28,7 +27,7 @@ interface OncehubListInput {
 }
 
 interface OncehubRequestInput extends OncehubListInput {
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">;
+  context: ApiKeyProviderContext;
 }
 
 interface OncehubCursors {
@@ -44,7 +43,7 @@ export const oncehubActionHandlers: ProviderActionHandlers<"oncehub", OncehubAct
       query: {
         ...input,
         "last_updated_time.gt": input.lastUpdatedTimeGt,
-        lastUpdatedTimeGt: undefined,
+        "lastUpdatedTimeGt": undefined,
       },
       phase: "execute",
     });
@@ -98,7 +97,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: `oncehub:api_key:${tokenHash}`,
         displayName: "OnceHub API Key",
       },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl: oncehubApiBaseUrl,
         validationEndpoint: oncehubValidationPath,
@@ -147,7 +145,7 @@ async function requestOncehubResponse(input: OncehubRequestInput): Promise<Respo
     return await input.context.fetcher(buildOncehubUrl(input.path, input.query), {
       method: "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "api-key": input.context.apiKey,
         "user-agent": providerUserAgent,
       },

@@ -1,22 +1,30 @@
 import type { ActionPolicyConfig } from "../core/action-policy.ts";
 import type { ProviderHttpDispatchOptions } from "../core/provider-http-dispatch.ts";
+import type { ProviderNetworkPolicy } from "../core/provider-network-policy.ts";
 import type { RuntimeLogger } from "../core/types.ts";
+import type { McpOAuthClientMetadata } from "../custom-mcp/definition.ts";
+import type { CustomProvider } from "../provider.ts";
 import type { RuntimeJwtConfig } from "./api/runtime-jwt.ts";
 import type { S3TransitClientOptions } from "./files/s3-transit-files.ts";
 import type { IStagedTransitFileService } from "./files/transit-file-store.ts";
+import type { McpOutputMode } from "./mcp-settings.ts";
+import type { OAuthServerSettings } from "./oauth/settings.ts";
 
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { loadCatalog } from "../catalog-store.ts";
 import { ActionPolicyService } from "../core/action-policy.ts";
-import { setEgressTrustedHosts, setPrivateNetworkAccessAllowed } from "../core/request.ts";
 import { ProviderLoader } from "../providers/provider-loader.ts";
 import { executorModules } from "../providers/registry.generated.ts";
+import { DEFAULT_OAUTH_CLOSE_DELAY_SECONDS, normalizeOAuthResultOrigins } from "./api/oauth-completion-page.ts";
 import { createRuntimeJwtVerifier } from "./api/runtime-jwt.ts";
 import { createConnectApp } from "./connect-app.ts";
 import { getConnectorAssetDirectory } from "./connector-assets.ts";
+import { registerCustomProviders } from "./custom-providers.ts";
 import { cleanupStagedTransitFiles, createNodeTransitFileUpload } from "./files/node-transit-file-upload.ts";
 import { TransitFileService } from "./files/transit-files.ts";
+import { parseMcpOutputMode } from "./mcp-settings.ts";
+import { releaseAfterResponse } from "./response-lifecycle.ts";
 import { createSecretCodec } from "./secrets/secret-codec.ts";
 import { createDirectoryMigrationSource } from "./storage/migration-source.ts";
 import { createNodeRuntimeDatabase } from "./storage/node-runtime-database.ts";
@@ -39,14 +47,6 @@ export interface ConnectorPostgresOptions {
   poolMax?: number;
   /** Time allowed to establish one connection. */
   connectionTimeoutMs?: number;
-}
-
-/** Provider egress policy. It is process-wide, which is why one runtime may be active per process. */
-export interface ConnectorNetworkOptions {
-  /** Let self-hosted providers reach instance hosts on private networks; loopback, link-local and cloud metadata stay blocked. */
-  allowPrivateNetwork?: boolean;
-  /** Hosts exempt from resolved-address validation, for domains a corporate VPN resolves to placeholder addresses. */
-  trustedHosts?: readonly string[];
 }
 
 export interface ConnectorS3Options extends S3TransitClientOptions {
@@ -77,10 +77,21 @@ export interface ConnectorRuntimeOptions {
   adminToken?: string;
   /** Static bearer token for the /v1 and /mcp execution API. JWT verification and console-issued tokens are the alternatives. */
   runtimeToken?: string;
+  /** Which credentials `/mcp` + `/v1` accept; default `runtime_token` (historical behavior). */
+  authMode?: "none" | "runtime_token" | "oauth" | "mixed";
+  /** Inbound OAuth 2.1 authorization server for remote MCP clients (ChatGPT et al). */
+  oauth?: OAuthServerSettings;
+  /**
+   * Trust reverse-proxy forwarding headers when keying the OAuth endpoints'
+   * rate-limit buckets. Default `false`; see `OAuthRoutesOptions`.
+   */
+  trustProxyHeaders?: boolean;
+  /** Dedicated bearer token for inbound provider event verification. Kept separate from the admin token. */
+  eventVerifyToken?: string;
   /** Verify /v1 bearer tokens as JWTs against a JWKS endpoint. */
   jwt?: RuntimeJwtConfig;
   postgres?: ConnectorPostgresOptions;
-  network?: ConnectorNetworkOptions;
+  network?: ProviderNetworkPolicy;
   /** Opt-in admission and result feedback for every provider HTTP transport attempt. */
   providerHttpDispatch?: ProviderHttpDispatchOptions;
   /** Allow or block actions, proxies and Triggers by name. */
@@ -94,40 +105,37 @@ export interface ConnectorRuntimeOptions {
   lazySchemas?: boolean;
   /** Provider files whose action schemas stay cached while `lazySchemas` is on. */
   schemaCacheFiles?: number;
+  /** Custom providers registered at startup next to the bundled ones. An invalid definition or a bundled or repeated service id fails startup. */
+  customProviders?: readonly CustomProvider[];
   /** Override the bundled catalog and migrations. */
   assets?: ConnectorAssets;
   /** Receives startup and request diagnostics. Omit for silence. */
   logger?: RuntimeLogger;
   /** The standalone host opts into API-reference HTML. Authorization completion pages are always available. */
   apiReference?: boolean;
+  /** Defaults to compatible JSON text. Use compact only with clients that consume structuredContent. */
+  mcpOutputMode?: McpOutputMode;
+  /** Seconds the OAuth completion page waits before closing its window. Defaults to 5; `0` closes it as soon as it loads. */
+  oauthCloseDelaySeconds?: number;
+  /** Exact origins a provider-refusal callback page may post its result to. Never `*`. */
+  oauthResultOrigins?: string[];
+  /** Name and links Connect sends when it registers its own OAuth client with a custom MCP server. */
+  customMcpOAuthClient?: McpOAuthClientMetadata;
 }
 
 /** Standard web requests are the host boundary; credentials, databases and framework objects stay private. */
 export interface ConnectorRuntime {
   readonly runtimeAuthConfigured: boolean;
+  /** Cancellation follows SSE bodies until they end. */
   fetch(request: Request): Promise<Response>;
   /** Abort active requests, wait for their handlers, and close owned resources. Safe to call repeatedly. */
   close(): Promise<void>;
 }
 
-let runtimeActive = false;
-
 export { getConnectorAssetDirectory } from "./connector-assets.ts";
 
 /** Create a headless runtime without opening a listener or installing process signal handlers. */
 export async function createConnectorRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorRuntime> {
-  if (runtimeActive)
-    throw new Error("Only one Open Connector runtime may be active per process. Close it before creating another.");
-  runtimeActive = true;
-  try {
-    return await openRuntime(options);
-  } catch (error) {
-    releaseRuntime();
-    throw error;
-  }
-}
-
-async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorRuntime> {
   const publicUrl = new URL(options.publicOrigin);
   if (
     !["http:", "https:"].includes(publicUrl.protocol) ||
@@ -141,19 +149,31 @@ async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorR
   const publicOrigin = `${publicUrl.origin}${mountPath}`;
   if (!options.dataDir.trim()) throw new Error("dataDir must not be empty.");
   const dataDir = resolve(options.dataDir);
+  const mcpOutputMode = parseMcpOutputMode(options.mcpOutputMode);
   const ttlSeconds = options.transitFiles?.ttlSeconds ?? 86400;
   const maxBytes = options.transitFiles?.maxBytes ?? 100 * 1024 * 1024;
   if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
     throw new Error("transitFiles.ttlSeconds must be a positive number of seconds.");
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) throw new Error("transitFiles.maxBytes must be a positive number.");
+  const oauthCloseDelaySeconds = options.oauthCloseDelaySeconds ?? DEFAULT_OAUTH_CLOSE_DELAY_SECONDS;
+  if (!Number.isInteger(oauthCloseDelaySeconds) || oauthCloseDelaySeconds < 0)
+    throw new Error("oauthCloseDelaySeconds must be a non-negative integer of seconds.");
+  // The same rules as `OOMOL_CONNECT_OAUTH_RESULT_ORIGINS`: a host passing the option directly must not be able
+  // to make the refusal page post OAuth state to `*` or to a value that is not an origin.
+  const oauthResultOrigins = normalizeOAuthResultOrigins(options.oauthResultOrigins ?? []);
   const assetDirectory = getConnectorAssetDirectory();
   const assets = options.assets ?? {
     catalogDir: join(assetDirectory, "catalog/apps"),
     catalogIndexFile: join(assetDirectory, "catalog/apps-index.json"),
     migrationDirectory: join(assetDirectory, "migrations"),
   };
-  setPrivateNetworkAccessAllowed(options.network?.allowPrivateNetwork ?? false);
-  setEgressTrustedHosts(options.network?.trustedHosts ?? []);
+  // Copy the list so a later change to the host's array cannot split the registry from the catalog.
+  const customProviders = [...(options.customProviders ?? [])];
+  const modules = registerCustomProviders({
+    bundledModules: executorModules,
+    bundledServices: Object.keys(executorModules),
+    customProviders,
+  });
   const secretCodec = createSecretCodec(options.encryptionKey);
   const verifyRuntimeJwt = await createRuntimeJwtVerifier(options.jwt ?? {});
   const lazySchemas = options.lazySchemas ?? true;
@@ -164,7 +184,8 @@ async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorR
     );
   }
   const catalog = await loadCatalog(assets.catalogDir, {
-    executableServices: Object.keys(executorModules),
+    executableServices: Object.keys(modules),
+    customProviders: customProviders.map((provider) => provider.definition),
     lazySchemas,
     lazySchemaCacheFiles: options.schemaCacheFiles,
     lazySchemaIndexFile: assets.catalogIndexFile,
@@ -211,7 +232,9 @@ async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorR
     await cleanupStagedTransitFiles(tempDir, ttlSeconds * 1000);
     const { app, runtimeAuthConfigured, saasCleanup, triggerMaintenance } = await createConnectApp({
       catalog,
-      providerLoader: new ProviderLoader(executorModules),
+      customProviderServices: customProviders.map((provider) => provider.definition.service),
+      network: options.network,
+      providerLoader: new ProviderLoader(modules),
       providerHttpDispatch: options.providerHttpDispatch,
       runtimeDatabase: database,
       transitFiles,
@@ -221,16 +244,30 @@ async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorR
       secretCodec,
       adminToken: options.adminToken,
       runtimeToken: options.runtimeToken,
+      authMode: options.authMode,
+      oauth: options.oauth,
+      trustProxyHeaders: options.trustProxyHeaders,
+      eventVerifyToken: options.eventVerifyToken,
+      mcpOutputMode,
       verifyRuntimeJwt,
       actionPolicy: new ActionPolicyService(options.actionPolicy),
       allowedCustomOAuth: options.allowedCustomOAuth,
       logger: options.logger,
       serveDocumentation: options.apiReference ?? false,
+      oauthCloseDelaySeconds,
+      oauthResultOrigins,
+      customMcpOAuthClient: options.customMcpOAuthClient,
     });
     saasCleanup.start();
     triggerMaintenance.start();
-    const shutdown = new AbortController();
+    // Independent controllers prevent SDK abort listeners from pinning completed requests to a runtime-wide signal.
     const pending = new Set<Promise<Response>>();
+    interface ActiveRequest {
+      release: () => void;
+      /** Keep the intermediate Request reachable so Node continues forwarding aborts. */
+      derived: Request;
+    }
+    const active = new Map<AbortController, ActiveRequest>();
     let closing: Promise<void> | undefined;
     return {
       runtimeAuthConfigured,
@@ -240,31 +277,58 @@ async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorR
         if (mountPath && url.pathname !== mountPath && !url.pathname.startsWith(`${mountPath}/`))
           return Promise.resolve(new Response("Not found", { status: 404 }));
         url.pathname = url.pathname.slice(mountPath.length) || "/";
-        const forwarded = new Request(
-          url,
-          new Request(request, { signal: AbortSignal.any([request.signal, shutdown.signal]) }),
-        );
-        const response = Promise.resolve().then(() => app.fetch(forwarded));
+        const controller = new AbortController();
+        const caller = request.signal;
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          active.delete(controller);
+          caller.removeEventListener("abort", follow);
+        };
+        const follow = () => {
+          controller.abort(caller.reason);
+          release();
+        };
+        // Build the forwarded request first: the constructor throws synchronously for a request whose body was already
+        // consumed, and nothing is registered yet that would need cleaning up.
+        // Node forwards an abort through an intermediate Request only while that Request is reachable, so the
+        // registration holds it until the request is released.
+        const derived = new Request(request, { signal: controller.signal });
+        const forwarded = new Request(url, derived);
+        active.set(controller, { release, derived });
+        if (caller.aborted) follow();
+        else caller.addEventListener("abort", follow, { once: true });
+        const response = Promise.resolve()
+          .then(() => app.fetch(forwarded))
+          .then(
+            (produced) => {
+              if (released) return produced;
+              return releaseAfterResponse(produced, controller, release);
+            },
+            (error) => {
+              release();
+              throw error;
+            },
+          );
         pending.add(response);
-        void response.then(
-          () => pending.delete(response),
-          () => pending.delete(response),
-        );
+        const settle = () => pending.delete(response);
+        void response.then(settle, settle);
         return response;
       },
       close() {
         if (!closing) {
           closing = Promise.resolve().then(async () => {
-            shutdown.abort(new Error("Open Connector runtime is closing."));
+            const reason = new Error("Open Connector runtime is closing.");
+            for (const [controller, { release }] of active) {
+              controller.abort(reason);
+              release();
+            }
             await Promise.allSettled([...pending, saasCleanup.close(), triggerMaintenance.close()]);
             try {
               await database.close();
             } finally {
-              try {
-                closeFiles();
-              } finally {
-                releaseRuntime();
-              }
+              closeFiles();
             }
           });
         }
@@ -279,12 +343,6 @@ async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorR
     }
     throw error;
   }
-}
-
-function releaseRuntime(): void {
-  setPrivateNetworkAccessAllowed(false);
-  setEgressTrustedHosts([]);
-  runtimeActive = false;
 }
 
 export type { RuntimeProviderSetup } from "./api/runtime-api.ts";

@@ -1,6 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyActionRequest } from "../provider-runtime.ts";
-import type { ProviderActionHandlers, ProviderActionName } from "../provider-runtime.ts";
+import type { ApiKeyActionRequest } from "../provider-executors.ts";
+import type { ProviderActionHandlers, ProviderActionName } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -236,8 +236,8 @@ async function requestJustCallJson(options: JustCallRequestOptions) {
     }
 
     const headers: Record<string, string> = {
-      accept: "application/json",
-      authorization: buildJustCallAuthorizationHeader(options.apiKey, options.apiSecret),
+      "accept": "application/json",
+      "authorization": buildJustCallAuthorizationHeader(options.apiKey, options.apiSecret),
       "user-agent": providerUserAgent,
     };
     if (options.body !== undefined) {

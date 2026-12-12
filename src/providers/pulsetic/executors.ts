@@ -1,10 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { optionalNumber, optionalRawString, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   providerInputError,
   ProviderRequestError,
   providerResponseError,
@@ -80,7 +80,6 @@ export const credentialValidators: CredentialValidators = {
     );
     return {
       profile: { accountId: "pulsetic-api-key", displayName: "Pulsetic API Key" },
-      grantedScopes: [],
       metadata: { apiBaseUrl: baseUrl, validationEndpoint: "/monitors?per_page=1" },
     };
   },
@@ -121,7 +120,7 @@ async function request(
     const url = new URL(path.replace(/^\//, ""), `${baseUrl}/`);
     url.search = params?.toString() ?? "";
     const response = await context.fetcher(url, {
-      headers: { accept: "application/json", authorization: context.apiKey, "user-agent": providerUserAgent },
+      headers: { "accept": "application/json", "authorization": context.apiKey, "user-agent": providerUserAgent },
       signal,
     });
     const payload = await readProviderJsonBody(response, {

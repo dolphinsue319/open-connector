@@ -1,11 +1,11 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   ProviderRequestError,
   providerUserAgent,
   requiredResponseRecord,
@@ -86,11 +86,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: slingApiBaseUrl,
   auth: { type: "api_key_header", name: "Authorization" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) {
-      headers.set("accept", "application/json");
-    }
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -115,9 +111,7 @@ export const credentialValidators: CredentialValidators = {
       profile: {
         accountId,
         displayName: fullName || email || orgName || "Sling Account",
-        grantedScopes: [],
       },
-      grantedScopes: [],
       metadata: compactObject({
         apiBaseUrl: slingApiBaseUrl,
         orgId: typeof sessionRecord.orgId === "number" ? sessionRecord.orgId : undefined,
@@ -158,8 +152,8 @@ async function requestSlingJson(input: {
     const response = await input.fetcher(buildSlingUrl(input.path, input.query), {
       method: "GET",
       headers: {
-        Authorization: input.apiKey,
-        Accept: "application/json",
+        "Authorization": input.apiKey,
+        "Accept": "application/json",
         "User-Agent": providerUserAgent,
       },
       signal,

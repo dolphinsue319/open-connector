@@ -1,4 +1,6 @@
+import type { ISecretCodec } from "../secrets/secret-codec-core.ts";
 import type { PendingSaasRequest, SaasCandidate, SaasRequestLease } from "./connection-request-store.ts";
+import type { NodeRuntimeDatabase } from "./node-runtime-database.ts";
 import type { RuntimeDatabase } from "./runtime-database.ts";
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -40,6 +42,29 @@ export function saasProjectStoreTests(getDatabase: () => RuntimeDatabase): void 
       return lease;
     }
 
+    it("does not queue cleanup when a conditional delete selects a replaced SaaS connection", async () => {
+      const database = getDatabase();
+      const first = await ready();
+      expect(await database.connectionRequestStore.completeSaas(first)).toBe("connected");
+      const selected = (await database.connectionStore.get("example", first.pending.connectionName))!;
+      const second = await ready(
+        { ...pending(), connectionName: first.pending.connectionName, target: selected },
+        { ...candidate, connectedAccountId: "replacement-account" },
+      );
+      expect(await database.connectionRequestStore.completeSaas(second)).toBe("connected");
+      const cleanup = (await database.saasProjectStore.claimCleanup(Date.now()))!;
+      await database.saasProjectStore.finishCleanup(cleanup);
+      const replacement = await database.connectionStore.get("example", first.pending.connectionName);
+
+      await expect(
+        database.connectionStore.delete("example", first.pending.connectionName, selected),
+      ).rejects.toMatchObject({
+        code: "connection_changed",
+      });
+      await expect(database.connectionStore.get("example", first.pending.connectionName)).resolves.toEqual(replacement);
+      await expect(database.saasProjectStore.claimCleanup(Date.now())).resolves.toBeUndefined();
+    });
+
     it("resets only SaaS data and makes an identical retry a no-op", async () => {
       const database = getDatabase();
       const store = database.saasProjectStore;
@@ -64,6 +89,7 @@ export function saasProjectStoreTests(getDatabase: () => RuntimeDatabase): void 
         service: "local",
         connectionName: "work",
         state: crypto.randomUUID(),
+        retirementGeneration: await database.connectionStore.getRetirementGeneration("local", "work"),
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       };
@@ -282,6 +308,7 @@ export function saasProjectStoreTests(getDatabase: () => RuntimeDatabase): void 
         service: "example",
         connectionName: "local",
         state: crypto.randomUUID(),
+        retirementGeneration: await database.connectionStore.getRetirementGeneration("example", "local"),
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       });
@@ -300,6 +327,7 @@ export function saasProjectStoreTests(getDatabase: () => RuntimeDatabase): void 
         service: "example",
         connectionName: "local",
         state: crypto.randomUUID(),
+        retirementGeneration: await database.connectionStore.getRetirementGeneration("example", "local"),
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       });
@@ -316,6 +344,7 @@ export function saasProjectStoreTests(getDatabase: () => RuntimeDatabase): void 
         service: "example",
         connectionName: "local",
         state,
+        retirementGeneration: await database.connectionStore.getRetirementGeneration("example", "local"),
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       });
@@ -343,8 +372,8 @@ export function saasProjectStoreTests(getDatabase: () => RuntimeDatabase): void 
 }
 
 export function saasMaintenanceTests(
-  getDatabase: () => import("./node-runtime-database.ts").NodeRuntimeDatabase,
-  reopen: (codec: import("../secrets/secret-codec-core.ts").ISecretCodec) => Promise<void>,
+  getDatabase: () => NodeRuntimeDatabase,
+  reopen: (codec: ISecretCodec) => Promise<void>,
 ): void {
   it("rotates project and candidate secrets atomically, refuses plaintext, and preserves identity on reset", async () => {
     const { AesGcmSecretCodec, PlainTextSecretCodec } = await import("../secrets/secret-codec.ts");

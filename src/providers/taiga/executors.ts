@@ -6,12 +6,10 @@ import type {
 } from "../../core/types.ts";
 
 import { isPrivateNetworkAccessAllowed } from "../../core/request.ts";
-import {
-  createProviderFetch,
-  defineProviderExecutors,
-  defineProviderProxy,
-  requireCustomCredential,
-} from "../provider-runtime.ts";
+import { requireCustomCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { createProviderFetch } from "../provider-runtime.ts";
 import {
   applyTaigaProxyAuthorization,
   createTaigaContext,
@@ -55,3 +53,9 @@ export const credentialValidators: CredentialValidators = {
     return validateTaigaCredential(input.values, guardedFetcher, signal);
   },
 };
+
+import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
+
+import { taigaProjectEvent } from "./trigger-on-project-event.ts";
+
+export const triggers: readonly IntegrationDefinition[] = [taigaProjectEvent];

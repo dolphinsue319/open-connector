@@ -4,24 +4,29 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
 import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
 import type { PollDefinition } from "../../triggers/common/poll.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean } from "../../core/cast.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
 import {
-  createProviderFetch,
   createProviderProxyUrl,
-  defineProviderExecutors,
   normalizeProviderProxyHeaders,
-  ProviderRequestError,
-  providerUserAgent,
   readProviderProxyErrorMessage,
   readProviderProxyResponse,
   toProviderProxyError,
+} from "../provider-proxy.ts";
+import {
+  createProviderFetch,
+  ProviderRequestError,
+  providerUserAgent,
   withRetryAfterSeconds,
 } from "../provider-runtime.ts";
+import { revokeAccessToken } from "./revocation.ts";
 import { linearIssueChanged } from "./trigger-on-issue-changed.ts";
+import { linearIssueEvent } from "./trigger-on-issue-event.ts";
 
 const linearApiBaseUrl = "https://api.linear.app";
 const linearGraphqlUrl = "https://api.linear.app/graphql";
@@ -1392,7 +1397,6 @@ export const credentialValidators: CredentialValidators = {
     const viewer = await fetchLinearViewer(input.apiKey, fetcher);
     return {
       profile: mapLinearCredentialProfile(viewer),
-      grantedScopes: ["read", "write", "issues:create", "comments:create"],
       metadata: {
         viewer,
       },
@@ -2490,4 +2494,6 @@ function asOptionalObject(value: unknown) {
   return value as Record<string, unknown>;
 }
 
-export const triggers: readonly (IntegrationDefinition | PollDefinition)[] = [linearIssueChanged];
+export const triggers: readonly (IntegrationDefinition | PollDefinition)[] = [linearIssueChanged, linearIssueEvent];
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

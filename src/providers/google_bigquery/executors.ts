@@ -1,6 +1,7 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { OAuthProviderContext } from "../provider-runtime.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { OAuthProviderContext } from "../provider-executors.ts";
 
 import {
   booleanString,
@@ -9,13 +10,15 @@ import {
   optionalInteger as asOptionalInteger,
   requiredRecord,
 } from "../../core/cast.ts";
+import { revokeAccessToken } from "../gmail/shared/revocation.ts";
 import {
   defineGoogleProviderExecutors,
   googleBearerProxyAuth,
   googleServiceAccountValidator,
 } from "../googledrive/runtime-auth.ts";
 import { googleJsonRequest, googleRequest } from "../googledrive/runtime-request.ts";
-import { defineProviderProxy, ProviderRequestError } from "../provider-runtime.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError } from "../provider-runtime.ts";
 import { googleBigQueryOAuthScopes } from "./scopes.ts";
 
 const bigQueryApiBaseUrl = "https://bigquery.googleapis.com/bigquery/v2";
@@ -1218,3 +1221,5 @@ function optionalUppercaseStringArray(value: unknown) {
 function asObject(value: unknown): Record<string, unknown> {
   return requiredRecord(value, "object input", (message) => new ProviderRequestError(400, message));
 }
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

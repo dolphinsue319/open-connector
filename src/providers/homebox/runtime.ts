@@ -1,5 +1,6 @@
 import type { CredentialValidationResult, TransitFileStore } from "../../core/types.ts";
-import type { ProviderActionHandlerSubset, ProviderFetch } from "../provider-runtime.ts";
+import type { ProviderActionHandlerSubset } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import {
   optionalBoolean,
@@ -14,6 +15,7 @@ import {
   stringArray,
 } from "../../core/cast.ts";
 import { assertPublicHttpUrl, isPrivateNetworkAccessAllowed } from "../../core/request.ts";
+import { readTransitFileInput } from "../provider-files.ts";
 import {
   createProviderTimeout,
   isAbortSignalError,
@@ -21,7 +23,6 @@ import {
   ProviderRequestError,
   providerUserAgent,
   readProviderJsonBody,
-  readTransitFileInput,
   requiredInputString,
 } from "../provider-runtime.ts";
 
@@ -105,7 +106,7 @@ function buildHomeBoxUrl(
 async function performHomeBoxRequest(options: HomeBoxRequestOptions, signal: AbortSignal): Promise<Response> {
   const { context } = options;
   const url = buildHomeBoxUrl(context, options.path, options.query);
-  const headers = new Headers({ accept: "application/json", "user-agent": providerUserAgent });
+  const headers = new Headers({ "accept": "application/json", "user-agent": providerUserAgent });
   headers.set("authorization", `Bearer ${context.apiKey}`);
 
   let body: BodyInit | undefined;
@@ -478,9 +479,7 @@ export async function validateHomeBoxCredential(
     profile: {
       accountId: `homebox:${baseUrl}`,
       displayName: `HomeBox (${displayName})`,
-      grantedScopes: [],
     },
-    grantedScopes: [],
     metadata: {
       baseUrl,
       credentialHelpUrl: homeBoxCredentialHelpUrl,

@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, optionalInteger, optionalRecord, optionalString, recordOrEmpty } from "../../core/cast.ts";
 import {
@@ -139,7 +140,6 @@ export async function validateMetaTraderApiCredential(
   const sessions = readArrayPayload(payload, "sessions", "MetaTraderAPI sessions response");
   return {
     profile: { displayName: "MetaTraderAPI API Key" },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: metatraderapiApiBaseUrl.slice(0, -1),
       validationEndpoint: "/sessions/",
@@ -189,8 +189,8 @@ async function requestMetaTrader(input: MetaTraderRequest): Promise<unknown> {
         if (value !== undefined) url.searchParams.set(key, String(value));
       }
       const headers = new Headers({
-        accept: "application/json",
-        authorization: `Bearer ${input.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Bearer ${input.apiKey}`,
         "user-agent": providerUserAgent,
       });
       if (input.body !== undefined) headers.set("content-type", "application/json");

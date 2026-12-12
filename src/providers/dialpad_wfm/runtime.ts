@@ -1,6 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString, requiredString } from "../../core/cast.ts";
 import {
@@ -77,7 +77,6 @@ export async function validateDialpadWfmCredential(
       accountId: "access_token",
       displayName: "Dialpad WFM Access Token",
     },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: dialpadWfmApiBaseUrl,
       validationEndpoint:
@@ -94,8 +93,8 @@ async function requestDialpadWfmJson(input: DialpadWfmRequestInput): Promise<unk
     response = await input.context.fetcher(buildDialpadWfmUrl(input), {
       method: "GET",
       headers: {
-        accept: "application/json",
-        authorization: `Bearer ${input.context.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Bearer ${input.context.apiKey}`,
         "user-agent": providerUserAgent,
       },
       signal: timeout.signal,

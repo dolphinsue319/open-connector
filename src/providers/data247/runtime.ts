@@ -1,6 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString, requiredString } from "../../core/cast.ts";
 import {
@@ -118,7 +118,6 @@ export async function validateData247Credential(
       accountId: "api_key",
       displayName: "Data247 API Key",
     },
-    grantedScopes: [],
     metadata: compactObject({
       apiBaseUrl: data247ApiBaseUrl,
       validationApi: "B",
@@ -155,7 +154,7 @@ async function requestData247Json(input: Data247RequestInput): Promise<unknown> 
     response = await input.fetcher(url, {
       method: "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "user-agent": providerUserAgent,
       },
       signal: timeout.signal,

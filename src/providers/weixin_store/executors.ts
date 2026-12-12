@@ -1,5 +1,6 @@
 import type { CredentialValidators, ExecutionContext, ProviderExecutors, TransitFileWriter } from "../../core/types.ts";
-import type { ProviderActionHandlers, ProviderFetch, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 import type { WechatApiResult, WeixinStoreCredential } from "./access-token.ts";
 
 import {
@@ -7,17 +8,18 @@ import {
   objectArray,
   optionalBoolean,
   optionalInteger,
+  optionalNumber,
   optionalRecord,
   optionalString,
   positiveInteger,
 } from "../../core/cast.ts";
+import { requireCustomCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { readTransitFileInput } from "../provider-files.ts";
 import {
   createProviderFetch,
-  defineProviderExecutors,
   providerInputError,
   providerUserAgent,
-  readTransitFileInput,
-  requireCustomCredential,
   requiredInputString,
   runProviderRequest,
 } from "../provider-runtime.ts";
@@ -85,6 +87,406 @@ const deliveryProductFieldMap: Record<string, string> = {
 };
 
 const weixinStoreActionHandlers: ProviderActionHandlers<typeof service, WeixinStoreActionHandler> = {
+  get_product_qr_code(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/product/qrcode/get",
+      body: compactObject({
+        ...readProductShareInput(input),
+        qrcode_type: readBoundedInteger(input.qrcodeType, "qrcodeType", 1, 3),
+      }),
+    });
+  },
+  get_product_tag_link(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/product/taglink/get",
+      body: readProductShareInput(input),
+    });
+  },
+  get_compass_shop_overview(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/compass/shop/overall/get",
+      body: { ds: readCompassDate(input.date) },
+    });
+  },
+  get_funds_balance(_input, context) {
+    return callWechatApi(context, { method: "POST", path: "/channels/ec/funds/getbalance", body: {} });
+  },
+  list_funds_flows(input, context) {
+    const page = readBoundedInteger(input.page, "page", 1, Number.MAX_SAFE_INTEGER) ?? 1;
+    const pageSize = readBoundedInteger(input.pageSize, "pageSize", 1, Number.MAX_SAFE_INTEGER) ?? 10;
+    const nextKey = input.nextKey === undefined ? undefined : requiredInputString(input.nextKey, "nextKey");
+    if (page * pageSize >= 10000 && nextKey === undefined) {
+      throw providerInputError("nextKey is required when page multiplied by pageSize is at least 10000");
+    }
+    const range = readOptionalTimeBounds(input, "startTime", "endTime");
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/funds/getfundsflowlist",
+      body: compactObject({
+        page,
+        page_size: pageSize,
+        next_key: nextKey,
+        start_time: range.start,
+        end_time: range.end,
+        transaction_id:
+          input.transactionId === undefined ? undefined : requiredInputString(input.transactionId, "transactionId"),
+      }),
+    });
+  },
+  get_funds_flow(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/funds/getfundsflowdetail",
+      body: { flow_id: requiredInputString(input.flowId, "flowId") },
+    });
+  },
+  list_order_settlements(input, context) {
+    const settleState = readBoundedInteger(input.settleState, "settleState", 0, 100);
+    const orderState = readBoundedInteger(input.orderState, "orderState", 0, 100);
+    if (
+      settleState === undefined ||
+      ![0, 1, 2, 60, 100].includes(settleState) ||
+      (orderState !== undefined && ![0, 20, 30, 100].includes(orderState))
+    ) {
+      throw providerInputError("settleState must be 0, 1, 2, 60 or 100; orderState must be 0, 20, 30 or 100");
+    }
+    if (input.usePageContext !== undefined && typeof input.usePageContext !== "boolean") {
+      throw providerInputError("usePageContext must be a boolean");
+    }
+    const usePageContext = input.usePageContext ?? true;
+    if (input.pageContext !== undefined && typeof input.pageContext !== "string") {
+      throw providerInputError("pageContext must be a string");
+    }
+    if ((usePageContext && input.offset !== undefined) || (!usePageContext && input.pageContext !== undefined)) {
+      throw providerInputError("Use pageContext with context pagination, or offset with usePageContext false");
+    }
+    const range = readOptionalTimeBounds(input, "createTimeStart", "createTimeEnd");
+    if (range.start !== undefined && range.end !== undefined && range.end === range.start) {
+      throw providerInputError("createTimeEnd is exclusive and must be after createTimeStart");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/funds/listorderflow",
+      body: compactObject({
+        order_settle_state: settleState,
+        order_state: orderState,
+        order_pay_method: readBoundedInteger(input.payMethod, "payMethod", 0, 2),
+        order_id: input.orderId === undefined ? undefined : readIdString(input.orderId, "orderId"),
+        pagination_info: compactObject({
+          limit: readBoundedInteger(input.limit, "limit", 1, 100) ?? 20,
+          offset: readBoundedInteger(input.offset, "offset", 0, Number.MAX_SAFE_INTEGER),
+          use_page_ctx: usePageContext,
+          page_ctx: input.pageContext,
+        }),
+        order_create_time_range:
+          range.start === undefined && range.end === undefined
+            ? undefined
+            : compactObject({ begin: range.start, end: range.end }),
+      }),
+    });
+  },
+  list_merchant_tickets(input, context) {
+    const range = readOptionalTimeBounds(input, "startTime", "endTime");
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/platformkf/getmchticketlist",
+      body: compactObject({
+        ticket_state: readBoundedInteger(input.ticketState, "ticketState", 1, 3),
+        ticket_class_type: readBoundedInteger(input.ticketClassType, "ticketClassType", 9, 9),
+        search_ticket_id:
+          input.searchTicketId === undefined ? undefined : requiredInputString(input.searchTicketId, "searchTicketId"),
+        search_start_time: range.start,
+        search_end_time: range.end,
+        sort_order_type: readBoundedInteger(input.sortOrderType, "sortOrderType", 1, 2),
+        limit: readBoundedInteger(input.limit, "limit", 1, 50) ?? 10,
+        start: readBoundedInteger(input.start, "start", 0, Number.MAX_SAFE_INTEGER) ?? 0,
+      }),
+    });
+  },
+  get_merchant_ticket(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/platformkf/getmchticketdetail",
+      body: { ticket_id: requiredInputString(input.ticketId, "ticketId") },
+    });
+  },
+  list_aftersale_reasons(_input, context) {
+    return callWechatApi(context, { method: "POST", path: "/channels/ec/aftersale/reason/get", body: {} });
+  },
+  list_aftersale_reject_reasons(_input, context) {
+    return callWechatApi(context, { method: "POST", path: "/channels/ec/aftersale/rejectreason/get", body: {} });
+  },
+  get_aftersale_complaint(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/aftersale/getcomplaintorder",
+      body: { complaint_id: requiredInputString(input.complaintId, "complaintId") },
+    });
+  },
+  update_delivery_info(input, context) {
+    const changes = objectArray(input.changeInfos, "changeInfos", providerInputError);
+    if (changes.length === 0) throw providerInputError("changeInfos must contain at least one package correction");
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/order/deliveryinfo/update",
+      body: {
+        order_id: readIdString(input.orderId, "orderId"),
+        change_infos: changes.map((change) => ({
+          old: readDeliveryCorrectionPackage(change.old),
+          new: readDeliveryCorrectionPackage(change.new),
+        })),
+      },
+    });
+  },
+  send_exchange_delivery(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/aftersale/acceptexchangereship",
+      body: {
+        after_sale_order_id: requiredInputString(input.afterSaleOrderId, "afterSaleOrderId"),
+        delivery_id: requiredInputString(input.deliveryId, "deliveryId"),
+        waybill_id: requiredInputString(input.waybillId, "waybillId"),
+      },
+    });
+  },
+  async upload_aftersale_image(input, context) {
+    const file = await readTransitFileInput(input.file, context);
+    if (file.sizeBytes > 10 * 1024 * 1024 || file.sizeBytes === 0) {
+      throw providerInputError("file must be non-empty and at most 10 MB");
+    }
+    if (!["image/jpeg", "image/png", "image/bmp", "image/x-ms-bmp", "image/gif"].includes(file.mimeType)) {
+      throw providerInputError("file must be a JPEG, PNG, BMP or GIF image");
+    }
+    const formData = new FormData();
+    formData.set("media", file.file, file.name);
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/shop/ec/basics/img/uploadv2",
+      query: { scene_type: "170", upload_type: "0" },
+      body: formData,
+      timeoutMs: wechatImageUploadTimeoutMs,
+    });
+  },
+  async list_league_promoter_products(input, context) {
+    const talentAppid = requiredInputString(input.talentAppid, "talentAppid");
+    const dataType = positiveInteger(input.dataType, "dataType", providerInputError);
+    const pageIndex = positiveInteger(input.pageIndex ?? 1, "pageIndex", providerInputError);
+    const pageSize = positiveInteger(input.pageSize ?? 20, "pageSize", providerInputError);
+    if (![1, 2].includes(dataType) || !Number.isSafeInteger(pageIndex) || pageSize > 20) {
+      throw providerInputError("dataType must be 1 or 2, pageIndex a safe positive integer, and pageSize at most 20");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/talent/getproductdatalist",
+      body: { talent_appid: talentAppid, get_data_type: dataType, page_index: pageIndex, page_size: pageSize },
+    });
+  },
+  async list_product_promotion_talents(input, context) {
+    const productId = positiveInteger(input.productId, "productId", providerInputError);
+    const promotionPlanId = positiveInteger(input.promotionPlanId, "promotionPlanId", providerInputError);
+    const pageIndex = positiveInteger(input.pageIndex ?? 1, "pageIndex", providerInputError);
+    const pageSize = positiveInteger(input.pageSize ?? 10, "pageSize", providerInputError);
+    if (![productId, promotionPlanId, pageIndex].every(Number.isSafeInteger) || pageSize > 10) {
+      throw providerInputError("Ids and pageIndex must be safe positive integers; pageSize must be at most 10");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/promotion/talent/list",
+      body: compactObject({
+        product_id: productId,
+        promotion_plan_id: promotionPlanId,
+        page_index: pageIndex,
+        page_size: pageSize,
+        talent_appid:
+          input.talentAppid === undefined ? undefined : requiredInputString(input.talentAppid, "talentAppid"),
+      }),
+    });
+  },
+  get_product_audit_strategy(_input, context) {
+    return callWechatApi(context, { method: "POST", path: "/channels/ec/product/auditstrategy/get", body: {} });
+  },
+  async list_product_promotion_plans(input, context) {
+    const productId = positiveInteger(input.productId, "productId", providerInputError);
+    const pageIndex = positiveInteger(input.pageIndex ?? 1, "pageIndex", providerInputError);
+    const pageSize = positiveInteger(input.pageSize ?? 20, "pageSize", providerInputError);
+    const type =
+      input.promotionPlanType === undefined
+        ? undefined
+        : positiveInteger(input.promotionPlanType, "promotionPlanType", providerInputError);
+    if (
+      ![productId, pageIndex].every(Number.isSafeInteger) ||
+      pageSize > 20 ||
+      (type !== undefined && ![100, 200, 300].includes(type))
+    ) {
+      throw providerInputError(
+        "Ids and pageIndex must be safe positive integers, pageSize at most 20, and promotionPlanType 100, 200 or 300",
+      );
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/promotion/plan/list",
+      body: compactObject({
+        product_id: productId,
+        page_index: pageIndex,
+        page_size: pageSize,
+        promotion_plan_type: type,
+      }),
+    });
+  },
+  async list_league_products(input, context) {
+    const pageIndex = positiveInteger(input.pageIndex ?? 1, "pageIndex", providerInputError);
+    const pageSize = positiveInteger(input.pageSize ?? 20, "pageSize", providerInputError);
+    const productId =
+      input.productId === undefined ? undefined : positiveInteger(input.productId, "productId", providerInputError);
+    if (
+      !Number.isSafeInteger(pageIndex) ||
+      pageSize > 100 ||
+      pageSize * pageIndex > 5000 ||
+      (productId !== undefined && !Number.isSafeInteger(productId))
+    ) {
+      throw providerInputError(
+        "Product id must be safe, pageSize at most 100, and pageSize multiplied by pageIndex at most 5000",
+      );
+    }
+    if (input.needTotalNum !== undefined && typeof input.needTotalNum !== "boolean") {
+      throw providerInputError("needTotalNum must be a boolean");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/item/list/get",
+      body: compactObject({
+        page_index: pageIndex,
+        page_size: pageSize,
+        product_id: productId,
+        need_total_num: input.needTotalNum,
+      }),
+    });
+  },
+  async get_league_plan(input, context) {
+    const type = positiveInteger(input.type, "type", providerInputError);
+    const productId = positiveInteger(input.productId, "productId", providerInputError);
+    const promotionPlanId =
+      input.promotionPlanId === undefined
+        ? undefined
+        : positiveInteger(input.promotionPlanId, "promotionPlanId", providerInputError);
+    if (
+      ![100, 300].includes(type) ||
+      !Number.isSafeInteger(productId) ||
+      (promotionPlanId !== undefined && !Number.isSafeInteger(promotionPlanId))
+    ) {
+      throw providerInputError("type must be 100 or 300 and ids must be safe positive integers");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/item/get",
+      body: compactObject({ type, product_id: productId, promotion_plan_id: promotionPlanId }),
+    });
+  },
+  async invite_league_promoter(input, context) {
+    if ((input.promoterId !== undefined) === (input.finderId !== undefined)) {
+      throw providerInputError("Supply exactly one of promoterId or finderId");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/promoter/add",
+      body:
+        input.promoterId !== undefined
+          ? { promoter_id: requiredInputString(input.promoterId, "promoterId") }
+          : { finder_id: requiredInputString(input.finderId, "finderId") },
+    });
+  },
+  async update_league_plan(input, context) {
+    const type = positiveInteger(input.type, "type", providerInputError);
+    const productId = positiveInteger(input.productId, "productId", providerInputError);
+    const promotionPlanId = positiveInteger(input.promotionPlanId, "promotionPlanId", providerInputError);
+    const operateType = positiveInteger(input.operateType, "operateType", providerInputError);
+    if (
+      ![100, 300].includes(type) ||
+      ![productId, promotionPlanId].every(Number.isSafeInteger) ||
+      ![1, 2, 4].includes(operateType)
+    ) {
+      throw providerInputError("type must be 100 or 300, ids safe positive integers, and operateType 1, 2 or 4");
+    }
+    const ratio = optionalNumber(input.ratio);
+    if (
+      operateType === 1
+        ? ratio === undefined || !Number.isFinite(ratio) || ratio < 0 || ratio > 90
+        : input.ratio !== undefined
+    ) {
+      throw providerInputError("ratio must be between 0 and 90 for operateType 1 and omitted for operateType 2 or 4");
+    }
+    if (input.exclusiveInfo !== undefined || input.exclusive_info !== undefined) {
+      throw providerInputError("Audience and timing edits are not supported by this action");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/item/upd",
+      body: compactObject({
+        type,
+        product_id: productId,
+        promotion_plan_id: promotionPlanId,
+        operate_type: operateType,
+        ratio,
+      }),
+    });
+  },
+  async list_league_promoters(input, context) {
+    const pageIndex = positiveInteger(input.pageIndex ?? 1, "pageIndex", providerInputError);
+    const pageSize = positiveInteger(input.pageSize ?? 20, "pageSize", providerInputError);
+    if (!Number.isSafeInteger(pageIndex) || pageSize > 20) {
+      throw providerInputError("pageIndex must be a safe positive integer and pageSize must be at most 20");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/promoter/list/get",
+      body: { page_index: pageIndex, page_size: pageSize },
+    });
+  },
+  async get_league_promoter(input, context) {
+    if ((input.talentAppid !== undefined) === (input.talentSearchKey !== undefined)) {
+      throw providerInputError("Supply exactly one of talentAppid or talentSearchKey");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/league/promoter/get",
+      body:
+        input.talentAppid !== undefined
+          ? { talent_appid: requiredInputString(input.talentAppid, "talentAppid") }
+          : { talent_search_key: requiredInputString(input.talentSearchKey, "talentSearchKey") },
+    });
+  },
+  async get_compass_product_data(input, context) {
+    const date = readCompassDate(input.date);
+    const productId = positiveInteger(input.productId, "productId", providerInputError);
+    if (!Number.isSafeInteger(productId)) {
+      throw providerInputError("productId must be a safe positive integer");
+    }
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/compass/shop/product/data/get",
+      body: { ds: date, product_id: productId },
+    });
+  },
+  async get_product_restricted_info(input, context) {
+    if (!Array.isArray(input.productIds) || input.productIds.length < 1 || input.productIds.length > 50) {
+      throw providerInputError("productIds must contain 1 to 50 product ids");
+    }
+    const productIds = input.productIds.map((value) => {
+      const id = positiveInteger(value, "productIds", providerInputError);
+      if (!Number.isSafeInteger(id)) {
+        throw providerInputError("productIds must contain only safe positive integers");
+      }
+      return id;
+    });
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/product/getproductrestrictedinfo",
+      body: { product_ids: productIds },
+    });
+  },
   async upload_qualification_image(input, context) {
     const file = await readTransitFileInput(input.file, context);
     if (file.sizeBytes > 2 * 1024 * 1024) {
@@ -140,10 +542,14 @@ const weixinStoreActionHandlers: ProviderActionHandlers<typeof service, WeixinSt
     });
   },
   get_category_application(input, context) {
+    const auditId = positiveInteger(input.auditId, "auditId", providerInputError);
+    if (!Number.isSafeInteger(auditId)) {
+      throw providerInputError("auditId must be a safe positive integer; larger audit ids are not supported");
+    }
     return callWechatApi(context, {
       method: "POST",
       path: "/shop/ec/category/getbizcatflowdetail",
-      body: { audit_id: positiveInteger(input.auditId, "auditId", providerInputError) },
+      body: { audit_id: auditId },
     });
   },
   list_category_permissions(input, context) {
@@ -211,6 +617,13 @@ const weixinStoreActionHandlers: ProviderActionHandlers<typeof service, WeixinSt
         product_id: readIdString(input.productId, "productId"),
         data_type: readBoundedInteger(input.dataType, "dataType", 1, 3),
       }),
+    });
+  },
+  get_product_h5_url(input, context) {
+    return callWechatApi(context, {
+      method: "POST",
+      path: "/channels/ec/product/h5url/get",
+      body: readProductShareInput(input),
     });
   },
   list_products(input, context) {
@@ -373,6 +786,7 @@ const weixinStoreActionHandlers: ProviderActionHandlers<typeof service, WeixinSt
         after_sale_order_id: requiredInputString(input.afterSaleOrderId, "afterSaleOrderId"),
         reject_reason_type: positiveInteger(input.rejectReasonType, "rejectReasonType", providerInputError),
         reject_reason: optionalString(input.rejectReason),
+        media_files: input.mediaFiles === undefined ? undefined : readAftersaleMedia(input.mediaFiles),
       }),
     });
   },
@@ -405,7 +819,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: credential.appId,
         displayName: `WeChat Store · ${credential.appId}`,
       },
-      grantedScopes: [],
       metadata: { appId: credential.appId },
     };
   },
@@ -619,11 +1032,9 @@ function readTimeRangePair(
 }
 
 function readOptionalTimestamp(value: unknown, fieldName: string): number | undefined {
+  if (value === undefined) return undefined;
   const timestamp = optionalInteger(value);
-  if (timestamp === undefined) {
-    return undefined;
-  }
-  if (timestamp <= 0) {
+  if (timestamp === undefined || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
     throw providerInputError(`${fieldName} must be a Unix timestamp in seconds`);
   }
   return timestamp;
@@ -660,12 +1071,105 @@ function readIdString(value: unknown, fieldName: string): string {
 
 /** Read an optional integer bounded to [min, max]; undefined passes through. */
 function readBoundedInteger(value: unknown, fieldName: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined;
   const parsed = optionalInteger(value);
-  if (parsed === undefined) {
-    return undefined;
-  }
-  if (parsed < min || parsed > max) {
+  if (parsed === undefined || !Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
     throw providerInputError(`${fieldName} must be an integer between ${min} and ${max}`);
   }
   return parsed;
+}
+
+/** Product sharing uses the same optional, already-bound WeCom attribution across formats. */
+function readProductShareInput(input: Record<string, unknown>): Record<string, unknown> {
+  return compactObject({
+    product_id: readIdString(input.productId, "productId"),
+    wecom_corp_id: input.wecomCorpId === undefined ? undefined : requiredInputString(input.wecomCorpId, "wecomCorpId"),
+    wecom_user_id: input.wecomUserId === undefined ? undefined : requiredInputString(input.wecomUserId, "wecomUserId"),
+  });
+}
+
+/** Funds and ticket queries allow either time bound independently, unlike order-list ranges. */
+function readOptionalTimeBounds(
+  input: Record<string, unknown>,
+  startField: string,
+  endField: string,
+): { start?: number; end?: number } {
+  const start = readOptionalTimestamp(input[startField], startField);
+  const end = readOptionalTimestamp(input[endField], endField);
+  if (start !== undefined && end !== undefined && end < start)
+    throw providerInputError(`${endField} must be on or after ${startField}`);
+  return { start, end };
+}
+
+/** Corrections must identify the exact old and new express package, not virtual delivery. */
+function readDeliveryCorrectionPackage(value: unknown): Record<string, unknown> {
+  const packageInfo = optionalRecord(value);
+  if (!packageInfo) throw providerInputError("Each change must contain old and new package objects");
+  const products = objectArray(packageInfo.productInfos, "productInfos", providerInputError);
+  if (products.length === 0) throw providerInputError("Each package must contain at least one product");
+  return {
+    delivery_id: requiredInputString(packageInfo.deliveryId, "deliveryId"),
+    waybill_id: requiredInputString(packageInfo.waybillId, "waybillId"),
+    product_infos: products.map((product) => {
+      const count = positiveInteger(product.productCnt, "productCnt", providerInputError);
+      if (!Number.isSafeInteger(count)) throw providerInputError("productCnt must be a safe positive integer");
+      return {
+        product_id: requiredInputString(product.productId, "productId"),
+        sku_id: requiredInputString(product.skuId, "skuId"),
+        product_cnt: count,
+      };
+    }),
+  };
+}
+
+/** C2C evidence URLs include authorization query parameters; preserve them verbatim. */
+function readAftersaleMedia(value: unknown): Record<string, unknown>[] {
+  const media = objectArray(value, "mediaFiles", providerInputError);
+  if (media.length === 0) throw providerInputError("mediaFiles must contain at least one evidence item");
+  return media.map((item) => {
+    if (item.type !== 1 && item.type !== 2)
+      throw providerInputError("mediaFiles[].type must be 1 (image) or 2 (video)");
+    const key = item.type === 1 ? "picture" : "video";
+    if (
+      item[item.type === 1 ? "video" : "picture"] !== undefined ||
+      (item.type === 1 && item.videoPlayLength !== undefined)
+    ) {
+      throw providerInputError("Evidence fields must match the media type");
+    }
+    const reference = optionalRecord(item[key]);
+    if (!reference) throw providerInputError(`mediaFiles[].${key} is required`);
+    const duration = item.videoPlayLength;
+    if (duration !== undefined && (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0)) {
+      throw providerInputError("videoPlayLength must be a non-negative finite number");
+    }
+    return compactObject({
+      type: item.type,
+      [key]: { c2c_url: requiredInputString(reference.c2cUrl, "c2cUrl") },
+      video_play_length: duration,
+    });
+  });
+}
+
+/** Compass only exposes complete historical days in China Standard Time. */
+function readCompassDate(value: unknown): string {
+  const date = requiredInputString(value, "date");
+  const parsed = /^\d{8}$/.test(date)
+    ? new Date(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T00:00:00Z`)
+    : new Date(Number.NaN);
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .format(new Date())
+    .replaceAll("-", "");
+  if (
+    !Number.isFinite(parsed.getTime()) ||
+    parsed.toISOString().slice(0, 10).replaceAll("-", "") !== date ||
+    date >= today
+  ) {
+    throw providerInputError("date must be a valid YYYYMMDD date, yesterday or earlier in Asia/Shanghai");
+  }
+  return date;
 }

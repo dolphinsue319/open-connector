@@ -1,9 +1,11 @@
 import type { CredentialValidators, ExecutionContext, ProviderExecutors } from "../../core/types.ts";
 import type { OAuthClientConfig } from "../../oauth/oauth-client-config-service.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { looseArray, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
-import { defineProviderExecutors, providerResponseError, requireOAuthCredential } from "../provider-runtime.ts";
+import { requireOAuthCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { providerResponseError } from "../provider-runtime.ts";
 import { shopeeActions } from "./actions.ts";
 import { executeShopeeAction, fetchShopeeEntityInfo } from "./runtime.ts";
 
@@ -52,7 +54,6 @@ export const credentialValidators: CredentialValidators = {
         profile: {
           accountId: `merchant:${merchantId}`,
           displayName: optionalString(merchant.merchant_name) ?? `Shopee merchant ${merchantId}`,
-          grantedScopes: ["all"],
         },
       };
     }
@@ -68,7 +69,6 @@ export const credentialValidators: CredentialValidators = {
         profile: {
           accountId: `shop:${shopId}`,
           displayName: optionalString(shop.shop_name) ?? `Shopee shop ${shopId}`,
-          grantedScopes: ["all"],
         },
       };
     }

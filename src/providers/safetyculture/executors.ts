@@ -4,8 +4,8 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { createHash } from "node:crypto";
 import {
@@ -17,13 +17,9 @@ import {
   optionalString,
   requiredString,
 } from "../../core/cast.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  ProviderRequestError,
-  providerUserAgent,
-  requiredInputString,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError, providerUserAgent, requiredInputString } from "../provider-runtime.ts";
 
 const service = "safetyculture";
 const safetycultureApiBaseUrl = "https://api.safetyculture.io";
@@ -35,9 +31,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: safetycultureApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 type SafetycultureRequestPhase = "validate" | "execute";
@@ -84,7 +78,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: `safetyculture:${hashToken(apiKey)}`,
         displayName: "SafetyCulture API Token",
       },
-      grantedScopes: [],
       metadata: compactObject({
         apiBaseUrl: safetycultureApiBaseUrl,
         validationEndpoint: validationPath,
@@ -273,8 +266,8 @@ function safetycultureUrl(path: string, query?: Record<string, SafetycultureQuer
 
 function safetycultureHeaders(apiKey: string, hasBody: boolean): Record<string, string> {
   return {
-    authorization: `Bearer ${apiKey}`,
-    accept: "application/json",
+    "authorization": `Bearer ${apiKey}`,
+    "accept": "application/json",
     ...(hasBody ? { "content-type": "application/json" } : {}),
     "user-agent": providerUserAgent,
   };

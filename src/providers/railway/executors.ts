@@ -7,7 +7,9 @@ import type {
 } from "../../core/types.ts";
 import type { RailwayActionContext } from "./runtime.ts";
 
-import { defineProviderExecutors, defineProviderProxy, requireApiKeyCredential } from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createRailwayContext,
   railwayActionHandlers,
@@ -22,9 +24,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: railwayApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const executors: ProviderExecutors = defineProviderExecutors<RailwayActionContext>({

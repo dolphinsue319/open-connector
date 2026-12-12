@@ -1,15 +1,11 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalRawString, optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  ProviderRequestError,
-  providerUserAgent,
-  requireApiKeyCredential,
-} from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError, providerUserAgent } from "../provider-runtime.ts";
 
 const service = "balldontlie_worldcup";
 const balldontlieWorldcupBaseUrl = "https://api.balldontlie.io/fifa/worldcup/v1";
@@ -126,7 +122,7 @@ export const credentialValidators: CredentialValidators = {
   async apiKey(input, { fetcher, signal }) {
     const payload = await balldontlieRequestJson({
       path: "/teams",
-      query: { "seasons[]": "2026", per_page: "1" },
+      query: { "seasons[]": "2026", "per_page": "1" },
       context: {
         apiKey: input.apiKey,
         fetcher,
@@ -141,7 +137,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: optionalRawString(firstTeam?.id),
         displayName: "BALLDONTLIE World Cup API Key",
       },
-      grantedScopes: [],
       metadata: compactObject({
         apiBaseUrl: balldontlieWorldcupBaseUrl,
         validationEndpoint: "/teams",
@@ -167,19 +162,19 @@ function createListHandler(actionName: keyof typeof balldontlieListEndpoints): B
 function pagedQuery(input: Record<string, unknown>): Record<string, string | string[] | undefined> {
   return compactObject({
     "seasons[]": numberParam(input.season),
-    page: numberParam(input.page),
-    per_page: numberParam(input.perPage),
+    "page": numberParam(input.page),
+    "per_page": numberParam(input.perPage),
   });
 }
 
 function filteredQuery(input: Record<string, unknown>): Record<string, string | string[] | undefined> {
   return compactObject({
     ...pagedQuery(input),
-    match_id: numberParam(input.matchId),
-    team_id: numberParam(input.teamId),
-    player_id: numberParam(input.playerId),
-    search: stringParam(input.search),
-    prop_type: stringParam(input.propType),
+    "match_id": numberParam(input.matchId),
+    "team_id": numberParam(input.teamId),
+    "player_id": numberParam(input.playerId),
+    "search": stringParam(input.search),
+    "prop_type": stringParam(input.propType),
     "match_ids[]": numberArrayParam(input.matchIds),
     "team_ids[]": numberArrayParam(input.teamIds),
     "player_ids[]": numberArrayParam(input.playerIds),
@@ -191,7 +186,7 @@ function filteredQuery(input: Record<string, unknown>): Record<string, string | 
 async function balldontlieRequestJson(input: {
   path: string;
   query: Record<string, string | string[] | undefined>;
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">;
+  context: ApiKeyProviderContext;
   phase: BalldontliePhase;
 }): Promise<unknown> {
   const url = new URL(`/fifa/worldcup/v1${input.path}`, balldontlieWorldcupApiOrigin);
@@ -210,8 +205,8 @@ async function balldontlieRequestJson(input: {
     response = await input.context.fetcher(url, {
       method: "GET",
       headers: {
-        accept: "application/json",
-        authorization: input.context.apiKey,
+        "accept": "application/json",
+        "authorization": input.context.apiKey,
         "user-agent": providerUserAgent,
       },
       signal: input.context.signal,

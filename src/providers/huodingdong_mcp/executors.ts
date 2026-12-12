@@ -1,16 +1,13 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
 import type { McpToolOptions } from "../mcp-tools.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { sha256Hex } from "../../core/aws-sigv4.ts";
 import { optionalRecord } from "../../core/cast.ts";
 import { callMcpTool, listMcpTools } from "../mcp-tools.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  providerInputError,
-  requiredInputString,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerInputError, requiredInputString } from "../provider-runtime.ts";
 const origin = "https://mcp.huodingdong.com";
 const endpoint = `${origin}/mcp`;
 function connection(context: ApiKeyProviderContext): McpToolOptions {
@@ -50,7 +47,6 @@ export const credentialValidators: CredentialValidators = {
     const hash = sha256Hex(key);
     return {
       profile: { accountId: `huodingdong-mcp:${hash}`, displayName: `Huodingdong ERP MCP · ${hash.slice(-6)}` },
-      grantedScopes: [],
       metadata: { mcpEndpoint: endpoint, discoveredToolCount: tools.length },
     };
   },

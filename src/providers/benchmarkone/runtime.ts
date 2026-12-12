@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { looseArray, optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -62,7 +63,6 @@ export async function validateBenchmarkoneCredential(
   await requestBenchmarkone({ apiKey, path: "/user", fetcher, signal });
   return {
     profile: { displayName: "BenchmarkONE API Key" },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: benchmarkoneApiBaseUrl,
       validationEndpoint: "/user",
@@ -125,7 +125,7 @@ async function requestBenchmarkone(input: BenchmarkoneRequest): Promise<unknown>
     const response = await input.fetcher(url, {
       method: input.method ?? "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

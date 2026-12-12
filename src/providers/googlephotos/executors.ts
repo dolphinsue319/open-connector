@@ -5,7 +5,8 @@ import type {
   ProviderProxyExecutor,
   TransitFileWriter,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 import type { ProviderFetch } from "../provider-runtime.ts";
 
 import {
@@ -17,14 +18,12 @@ import {
   recordOrEmpty,
   stringArray,
 } from "../../core/cast.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  providerInputError,
-  ProviderRequestError,
-  providerUserAgent,
-  requireOAuthCredential,
-} from "../provider-runtime.ts";
+import { readBoundedResponseBytes, storeResponseInTransit } from "../../core/request.ts";
+import { revokeAccessToken } from "../gmail/shared/revocation.ts";
+import { requireOAuthCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerInputError, ProviderRequestError, providerUserAgent } from "../provider-runtime.ts";
 
 export const googlePhotosApiBaseUrl = "https://photoslibrary.googleapis.com/v1";
 export const googlePhotosPickerApiBaseUrl = "https://photospicker.googleapis.com/v1";
@@ -518,9 +517,13 @@ async function uploadDownloadResponseToTransitFile(
     throw new ProviderRequestError(500, "Transit file storage is required for Google Photos downloads.");
   }
 
-  const upload = await input.context.transitFiles.create(
-    new File([Buffer.from(await downloadResponse.arrayBuffer())], input.fileName, { type: input.mimeType }),
-  );
+  const upload = await storeResponseInTransit(downloadResponse, input.context.transitFiles, {
+    name: input.fileName,
+    mimeType: input.mimeType,
+    fieldName: "Google Photos download",
+    createError: (message) => new ProviderRequestError(413, message),
+    signal: input.context.signal,
+  });
 
   return {
     fileName: input.fileName,
@@ -833,7 +836,12 @@ async function resolveSingleUploadSource(
       throw new ProviderRequestError(remoteResponse.status, `failed to fetch upload source: ${remoteResponse.status}`);
     }
 
-    const bytes = new Uint8Array(await remoteResponse.arrayBuffer());
+    const bytes = await readBoundedResponseBytes(remoteResponse, {
+      maxBytes: 50 * 1024 * 1024,
+      fieldName: "Google Photos upload source",
+      createError: providerInputError,
+      signal,
+    });
 
     return {
       bytes,
@@ -859,7 +867,6 @@ async function uploadSourceToGooglePhotos(
 ): Promise<string> {
   const session = await startResumableUploadSession(
     {
-      fileName: input.fileName,
       mimeType: input.mimeType,
       sizeBytes: input.sizeBytes,
     },
@@ -870,7 +877,7 @@ async function uploadSourceToGooglePhotos(
 }
 
 async function startResumableUploadSession(
-  input: { fileName: string; mimeType: string; sizeBytes: number },
+  input: { mimeType: string; sizeBytes: number },
   context: GooglePhotosRuntimeContext,
 ): Promise<{ uploadUrl: string; chunkGranularity: number }> {
   const response = await requestGooglePhotosRaw(`${googlePhotosApiBaseUrl}/uploads`, {
@@ -879,7 +886,6 @@ async function startResumableUploadSession(
     headers: {
       "content-length": "0",
       "x-goog-upload-command": "start",
-      "x-goog-upload-file-name": input.fileName,
       "x-goog-upload-protocol": "resumable",
       "x-goog-upload-content-type": input.mimeType,
       "x-goog-upload-raw-size": String(input.sizeBytes),
@@ -1058,7 +1064,12 @@ function inferFileNameFromUrl(url: string): string {
   try {
     const pathname = new URL(url).pathname;
     const fileName = pathname.split("/").filter(Boolean).at(-1);
-    return fileName && fileName.length > 0 ? fileName : "upload";
+    if (!fileName) return "upload";
+    try {
+      return decodeURIComponent(fileName);
+    } catch {
+      return fileName;
+    }
   } catch {
     return "upload";
   }
@@ -1069,6 +1080,7 @@ function inferMimeType(contentType: string | null): string {
 }
 
 function parseContentLength(contentLength: string | null): number | null {
+  if (contentLength == null || contentLength.trim() === "") return null;
   const parsed = Number(contentLength);
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 }
@@ -1114,3 +1126,5 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: "https://photoslibrary.googleapis.com/v1",
   auth: { type: "oauth_bearer" },
 });
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

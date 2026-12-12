@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { withMcpClient } from "./mcp-client.ts";
 import { callMcpTool, listMcpTools } from "./mcp-tools.ts";
 
 const client = vi.hoisted(() => ({
@@ -6,8 +7,9 @@ const client = vi.hoisted(() => ({
   callTool: vi.fn(),
 }));
 
-vi.mock("./mcp-client.ts", () => ({
-  withMcpClient: async (_options: unknown, run: (value: typeof client) => Promise<unknown>) => run(client),
+vi.mock("./mcp-client.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mcp-client.ts")>()),
+  withMcpClient: vi.fn(async (_options: unknown, run: (value: typeof client) => Promise<unknown>) => run(client)),
 }));
 
 beforeEach(() => {
@@ -111,4 +113,21 @@ it("returns declared output schemas only when requested", async () => {
   const options = { endpoint: "https://example.com/mcp", service: "Example" };
   expect((await listMcpTools(options))[0]?.outputSchema).toBeUndefined();
   expect((await listMcpTools(options, { includeOutputSchema: true }))[0]?.outputSchema).toEqual(tool.outputSchema);
+});
+
+it("preserves tool metadata only when requested", async () => {
+  const tool = { name: "calendar", inputSchema: { type: "object" }, _meta: { visibility: "user" } };
+  client.request.mockResolvedValue({ tools: [tool] });
+  const options = { endpoint: "https://example.com/mcp", service: "Example" };
+  expect((await listMcpTools(options))[0]?.metadata).toBeUndefined();
+  expect((await listMcpTools(options, { includeMetadata: true }))[0]?.metadata).toEqual({ visibility: "user" });
+});
+
+it("forwards modern protocol negotiation for stateless MCP tools", async () => {
+  client.request.mockResolvedValue({ tools: [] });
+  await listMcpTools({ endpoint: "https://example.com/mcp", service: "Example", protocolVersion: "modern" });
+  expect(withMcpClient).toHaveBeenLastCalledWith(
+    expect.objectContaining({ protocolVersion: "modern", terminateSession: undefined }),
+    expect.any(Function),
+  );
 });

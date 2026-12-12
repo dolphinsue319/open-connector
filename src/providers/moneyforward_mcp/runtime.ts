@@ -1,6 +1,7 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
 import type { McpClientToolResult, McpToolOptions, McpToolSummary } from "../mcp-tools.ts";
-import type { ApiKeyProviderContext, ProviderFetch, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 import type { MoneyforwardToolEntry } from "./manifest.ts";
 
 import { sha256Hex } from "../../core/aws-sigv4.ts";
@@ -101,7 +102,6 @@ export async function validateMoneyforwardMcpCredential(
       accountId: `${moneyforwardService}:${keyHash}`,
       displayName: `Money Forward MCP · ${keyHash.slice(-6)}`,
     },
-    grantedScopes: [],
     metadata: { mcpEndpoint: moneyforwardMcpEndpoint, schemaDrift },
   };
 }
@@ -300,7 +300,7 @@ function createWriteLimiter(writesPerMinute: number): (apiKey: string) => void {
 // protocolVersion is deliberately left unset (legacy): in modern mode the SDK re-sends tools/call
 // on a SEP-2243 header mismatch, which would be a silent write retry.
 function toolOptions(
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher">,
+  context: ApiKeyProviderContext,
   signal: AbortSignal | undefined,
   timing: MoneyforwardRuntimeOptions,
 ): McpToolOptions {

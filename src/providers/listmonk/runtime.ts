@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlerSubset, ProviderFetch } from "../provider-runtime.ts";
+import type { ProviderActionHandlerSubset } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import {
   looseArray,
@@ -130,7 +131,7 @@ function sendListmonkRequest(options: ListmonkRequestOptions, accept: string, si
   const { context } = options;
   const headers = new Headers({
     accept,
-    authorization: listmonkAuthorizationHeader(context.apiUser, context.apiKey),
+    "authorization": listmonkAuthorizationHeader(context.apiUser, context.apiKey),
     "user-agent": providerUserAgent,
   });
   let body: string | undefined;
@@ -699,9 +700,7 @@ export async function validateListmonkCredential(
     profile: {
       accountId: `listmonk:${baseUrl}:${username}`,
       displayName: `Listmonk (${username} @ ${new URL(baseUrl).host})`,
-      grantedScopes: [],
     },
-    grantedScopes: [],
     metadata: {
       baseUrl,
       credentialHelpUrl: listmonkCredentialHelpUrl,

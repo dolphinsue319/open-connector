@@ -5,7 +5,7 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-executors.ts";
 import type { ZerotierActionContext } from "./runtime.ts";
 
 import {
@@ -20,14 +20,10 @@ import {
   optionalStringArray,
   requiredStringArray,
 } from "../../core/cast.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  providerInputError,
-  ProviderRequestError,
-  requiredInputString,
-  requireCustomCredential,
-} from "../provider-runtime.ts";
+import { requireCustomCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerInputError, ProviderRequestError, requiredInputString } from "../provider-runtime.ts";
 import {
   createZerotierContext,
   parseZerotierApiVersion,
@@ -68,7 +64,7 @@ export const zerotierActionHandlers: ProviderActionHandlers<"zerotier", Zerotier
         path: "/network",
         query: {
           "org-id": zerotierOrgId(ctx, input),
-          stats: booleanString(input.stats),
+          "stats": booleanString(input.stats),
           "permission-check": optionalStringArray(input.permissionCheck),
         },
       });
@@ -390,8 +386,8 @@ export const zerotierActionHandlers: ProviderActionHandlers<"zerotier", Zerotier
       path: "/org",
       query: {
         "permission-check": optionalStringArray(input.permissionCheck),
-        latest: optionalStringArray(input.latest),
-        stats: booleanString(input.stats),
+        "latest": optionalStringArray(input.latest),
+        "stats": booleanString(input.stats),
       },
     });
     return zerotierList(payload);
@@ -403,7 +399,7 @@ export const zerotierActionHandlers: ProviderActionHandlers<"zerotier", Zerotier
       path: "/network-group",
       query: {
         "org-id": zerotierOrgId(ctx, input),
-        stats: booleanString(input.stats),
+        "stats": booleanString(input.stats),
         "permission-check": optionalStringArray(input.permissionCheck),
       },
     });
@@ -455,7 +451,7 @@ export const zerotierActionHandlers: ProviderActionHandlers<"zerotier", Zerotier
     const payload = await zerotierRequest(ctx, {
       path: `/network-group/${id(input, "networkGroupId")}/network`,
       query: {
-        stats: booleanString(input.stats),
+        "stats": booleanString(input.stats),
         "permission-check": optionalStringArray(input.permissionCheck),
       },
     });
@@ -520,7 +516,7 @@ export const zerotierActionHandlers: ProviderActionHandlers<"zerotier", Zerotier
     const payload = await zerotierRequest(ctx, {
       path: `/org/${id(input, "orgId")}/principal`,
       query: {
-        search: requiredInputString(input.search, "search"),
+        "search": requiredInputString(input.search, "search"),
         "principal-type": optionalStringArray(input.principalType),
       },
     });

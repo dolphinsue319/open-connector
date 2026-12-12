@@ -3,9 +3,9 @@ import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { randomUUID } from "node:crypto";
 import { optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   requiredInputString,
   requiredResponseRecord,
   runProviderRequest,
@@ -67,8 +67,8 @@ async function requestOrimonJson(options: RequestOptions) {
     const response = await options.fetcher(new URL(`${orimonApiBaseUrl}${orimonMessagePath}`), {
       method: "POST",
       headers: {
-        accept: "application/json",
-        authorization: `apiKey ${options.apiKey}`,
+        "accept": "application/json",
+        "authorization": `apiKey ${options.apiKey}`,
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

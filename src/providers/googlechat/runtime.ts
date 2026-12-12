@@ -1,5 +1,5 @@
 import type { GoogleQueryValue } from "../googledrive/runtime-request.ts";
-import type { OAuthProviderContext } from "../provider-runtime.ts";
+import type { OAuthProviderContext } from "../provider-executors.ts";
 
 import { googleJsonRequest } from "../googledrive/runtime-request.ts";
 
@@ -7,10 +7,8 @@ export const googleChatApiBaseUrl = "https://chat.googleapis.com/v1";
 
 const service = "googlechat";
 
-export type GoogleChatRuntimeContext = OAuthProviderContext;
-
 interface GoogleChatRequestInput {
-  context: Pick<GoogleChatRuntimeContext, "accessToken" | "fetcher" | "signal">;
+  context: OAuthProviderContext;
   method?: string;
   query?: Record<string, GoogleQueryValue>;
   body?: unknown;

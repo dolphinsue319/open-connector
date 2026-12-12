@@ -4,13 +4,12 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderActionSources } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderActionSources } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors, mapProviderActionSources } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  mapProviderActionSources,
   ProviderRequestError,
   providerInputError,
   providerUserAgent,
@@ -121,8 +120,8 @@ async function requestDataForB2B(input: DataForB2BRequestInput): Promise<unknown
     const response = await input.fetcher(url, {
       method: input.request.method,
       headers: {
-        accept: "application/json",
-        api_key: input.apiKey,
+        "accept": "application/json",
+        "api_key": input.apiKey,
         ...(input.request.method == "POST" ? { "content-type": "application/json" } : {}),
         "user-agent": providerUserAgent,
       },

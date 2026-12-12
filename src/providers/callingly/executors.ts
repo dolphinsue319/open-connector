@@ -1,14 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  ProviderRequestError,
-  providerUserAgent,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError, providerUserAgent } from "../provider-runtime.ts";
 
 const service = "callingly";
 const callinglyApiBaseUrl = "https://api.callingly.com";
@@ -63,9 +59,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: callinglyApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -92,7 +86,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: String(accountId ?? "callingly"),
         displayName: "Callingly API Key",
       },
-      grantedScopes: [],
       metadata: compactObject({
         apiBaseUrl: callinglyApiBaseUrl,
         validationEndpoint: "/v1/teams",
@@ -363,7 +356,7 @@ interface CallinglyRequestInput {
 
 async function callinglyRequestJson(
   input: CallinglyRequestInput,
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">,
+  context: ApiKeyProviderContext,
   phase: CallinglyPhase,
 ): Promise<unknown> {
   let response: Response;
@@ -406,8 +399,8 @@ function buildCallinglyUrl(path: string, query?: Record<string, QueryValue>): st
 
 function buildCallinglyHeaders(apiKey: string, hasBody: boolean): Record<string, string> {
   const headers: Record<string, string> = {
-    accept: "application/json",
-    authorization: `Bearer ${apiKey}`,
+    "accept": "application/json",
+    "authorization": `Bearer ${apiKey}`,
     "user-agent": providerUserAgent,
   };
   if (hasBody) {

@@ -111,8 +111,8 @@ export async function zerotierRequest(
     const response = await context.fetcher(url, {
       method: options.method ?? "GET",
       headers: {
-        accept: "application/json",
-        authorization: zerotierAuthorizationHeader(context),
+        "accept": "application/json",
+        "authorization": zerotierAuthorizationHeader(context),
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },
@@ -259,7 +259,6 @@ export async function validateZerotierCredential(
       accountId: account.accountId,
       displayName: account.displayName,
     },
-    grantedScopes: [],
     metadata: {
       apiVersion: context.apiVersion,
       apiBaseUrl: context.apiVersion === "v1" ? zerotierV1BaseUrl : zerotierV2BaseUrl,

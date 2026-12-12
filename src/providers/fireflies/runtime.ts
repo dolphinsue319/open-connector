@@ -1,6 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
 import { providerUserAgent, ProviderRequestError } from "../provider-runtime.ts";
@@ -348,7 +348,6 @@ export async function validateFirefliesCredential(
       accountId,
       displayName,
     },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: firefliesGraphqlBaseUrl,
       validationEndpoint: "/graphql",
@@ -965,7 +964,7 @@ async function firefliesGraphqlRequest<T>(
     response = await context.fetcher(firefliesGraphqlUrl, {
       method: "POST",
       headers: {
-        authorization: `Bearer ${context.apiKey}`,
+        "authorization": `Bearer ${context.apiKey}`,
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

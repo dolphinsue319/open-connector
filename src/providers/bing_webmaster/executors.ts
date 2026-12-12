@@ -1,16 +1,11 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors, mapProviderActionHandlers } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  mapProviderActionHandlers,
-  providerResponseError,
-  providerUserAgent,
-  ProviderRequestError,
-} from "../provider-runtime.ts";
+import { providerResponseError, providerUserAgent, ProviderRequestError } from "../provider-runtime.ts";
 import { bingWebmasterActions } from "./actions.ts";
 const service = "bing_webmaster",
   baseUrl = "https://ssl.bing.com/webmaster/api.svc/json";
@@ -67,16 +62,13 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl,
   auth: { type: "api_key_query", name: "apikey" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 export const credentialValidators: CredentialValidators = {
   async apiKey(input, { fetcher, signal }) {
     await handlers.list_sites({}, { apiKey: input.apiKey, fetcher, signal });
     return {
       profile: { displayName: "Bing Webmaster API Key" },
-      grantedScopes: [],
       metadata: { validationEndpoint: "GetUserSites" },
     };
   },
@@ -95,7 +87,7 @@ async function request(
   const response = await context.fetcher(url, {
     method,
     headers: {
-      accept: "application/json",
+      "accept": "application/json",
       "content-type": "application/json; charset=utf-8",
       "user-agent": providerUserAgent,
     },
@@ -119,7 +111,6 @@ async function request(
       response.status || 502,
       `Bing Webmaster${code === undefined ? "" : ` (${String(code)})`}: ${optionalString(envelope?.Message) ?? `request failed (HTTP ${response.status})`}`,
       payload,
-      code === undefined ? undefined : String(code),
     );
   }
   if (payload === undefined) return null;

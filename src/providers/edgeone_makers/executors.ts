@@ -1,12 +1,12 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
 
 import { compactObject, looseArray, optionalRecord, optionalString, recordOrEmpty } from "../../core/cast.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineProviderExecutors,
-  defineProviderProxy,
   ProviderRequestError,
   providerUserAgent,
-  requireApiKeyCredential,
   requiredInputString,
   requiredResponseRecord,
   runProviderRequest,
@@ -265,7 +265,7 @@ async function makersRequest(input: {
       method: "POST",
       redirect: "manual",
       headers: {
-        authorization: `Bearer ${input.apiKey}`,
+        "authorization": `Bearer ${input.apiKey}`,
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },
@@ -480,7 +480,6 @@ export const credentialValidators: CredentialValidators = {
     });
     return {
       profile: { displayName: region === "china" ? "EdgeOne Makers China" : "EdgeOne Makers Global" },
-      grantedScopes: [],
       metadata: { region, apiBaseUrl: edgeOneMakersApiBaseUrls[region] },
     };
   },
@@ -494,7 +493,5 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   allowedOrigins: Object.values(edgeOneMakersApiBaseUrls),
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });

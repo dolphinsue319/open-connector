@@ -2,7 +2,13 @@ import type { ActionDefinition, JsonSchema } from "../../core/types.ts";
 
 import { s } from "../../core/json-schema.ts";
 import { defineProviderAction } from "../../core/provider-definition.ts";
-import { notionInsertCommentScopes, notionReadCommentScopes, notionReadScopes, notionWriteScopes } from "./scopes.ts";
+import {
+  notionInsertCommentScopes,
+  notionReadCommentScopes,
+  notionReadScopes,
+  notionUpdateContentCapability,
+  notionWriteScopes,
+} from "./scopes.ts";
 
 const service = "notion";
 
@@ -110,6 +116,57 @@ const comment = s.looseObject(
   { description: "A Notion comment object." },
 );
 
+const view = s.object(
+  {
+    object: s.literal("view", { description: "The Notion object type." }),
+    id: s.string({ description: "The saved view ID." }),
+    parent: notionParent,
+    data_source_id: s.nullable(s.string({ description: "The data source shown by the view." })),
+    name: s.string({ description: "The saved view name." }),
+    type: s.string({ description: "The layout type, such as table, board, calendar, or dashboard." }),
+    filter: s.nullable(notionObject),
+    sorts: s.nullable(s.array(notionObject)),
+    quick_filters: s.nullable(notionObject),
+    configuration: s.nullable(notionObject),
+    created_time: s.dateTime("The time when the view was created."),
+    last_edited_time: s.dateTime("The time when the view was last edited."),
+    url: s.url("The Notion URL for the view."),
+  },
+  {
+    required: ["object", "id"],
+    additionalProperties: true,
+    description: "A saved Notion view. List results contain references; retrieve a view for its full settings.",
+  },
+);
+
+const viewConfiguration = s.object(
+  {
+    type: s.stringEnum(["table", "board", "list", "calendar", "timeline", "gallery", "form", "chart", "map"], {
+      description: "Must match the existing view type. Dashboard layout is read-only.",
+    }),
+    properties: s.nullable(
+      s.array(
+        s.object(
+          {
+            property_id: s.string({ minLength: 1, description: "The data source property ID." }),
+            visible: s.boolean({ description: "Whether the property is displayed." }),
+            width: s.integer({ minimum: 1, description: "The column width for table views." }),
+            wrap: s.boolean({ description: "Whether text wraps in the column." }),
+          },
+          { required: ["property_id"], additionalProperties: true },
+        ),
+        { description: "Displayed properties in order, with visibility and optional table column settings." },
+      ),
+    ),
+  },
+  {
+    required: ["type"],
+    additionalProperties: true,
+    description:
+      "Notion's view-specific presentation settings, such as properties, group_by, and wrap_cells. Include only settings to change; nullable nested fields accept null to clear them. The type must match the existing layout.",
+  },
+);
+
 const listOutput = (items: JsonSchema, description: string): JsonSchema =>
   s.object(
     {
@@ -186,7 +243,10 @@ const pageParent = s.oneOf(
       { required: ["workspace"], description: "Workspace parent." },
     ),
   ],
-  { description: "The official Notion parent object." },
+  {
+    description:
+      'A Notion parent object, not a string: {"page_id":"..."}, {"data_source_id":"..."}, or {"workspace":true}.',
+  },
 );
 
 const commentParent = s.oneOf(
@@ -361,8 +421,43 @@ export const notionActions: ActionDefinition[] = [
     inputSchema: s.object(
       {
         query: s.string({ description: "The search query text." }),
-        filter: s.record(notionValue, { description: "The filter object to narrow results." }),
-        sort: s.record(notionValue, { description: "The sort object to order results." }),
+        filter: s.union(
+          [
+            s.object(
+              {
+                property: s.literal("object", { description: "The property to filter by." }),
+                value: s.stringEnum(["page", "data_source"], { description: "The object type to return." }),
+                in_trash: s.boolean({ description: "Whether to return objects in the trash." }),
+              },
+              { required: ["property", "value"], description: "Filter by object type and optionally trash status." },
+            ),
+            s.object(
+              { in_trash: s.boolean({ description: "Whether to return objects in the trash." }) },
+              { required: ["in_trash"], description: "Filter by trash status only." },
+            ),
+          ],
+          { description: "The filter object to narrow results." },
+        ),
+        sort: s.union(
+          [
+            s.object(
+              {
+                timestamp: s.literal("last_edited_time", { description: "The timestamp to sort by." }),
+                direction: s.stringEnum(["ascending", "descending"], { description: "The sort direction." }),
+              },
+              { required: ["timestamp", "direction"], description: "Sort by last edited time." },
+            ),
+            s.object(
+              { property: s.literal("relevance", { description: "The property to sort by." }) },
+              { required: ["property"], description: "Sort by relevance." },
+            ),
+          ],
+          { description: "The sort object to order results." },
+        ),
+        filterProperties: s.array(s.string({ description: "A page property name or ID." }), {
+          description:
+            "Page property names or IDs to include. Unknown properties are skipped; data source schemas are unaffected.",
+        }),
         pageSize: s.integer({
           minimum: 1,
           maximum: 100,
@@ -371,7 +466,6 @@ export const notionActions: ActionDefinition[] = [
         startCursor: s.string({ description: "The cursor for pagination." }),
       },
       {
-        required: ["query"],
         description: "The input payload for this action.",
       },
     ),
@@ -395,21 +489,48 @@ export const notionActions: ActionDefinition[] = [
   action({
     name: "create_page",
     operationType: "write",
-    description: "Create a Notion page under a parent page, data source, or workspace-level private area.",
+    description:
+      "Create a Notion page. For a child of a page, use parentId + title. For native Notion input, use a parent object + properties without a top-level title.",
     requiredScopes: notionWriteScopes,
-    inputSchema: s.object(
-      {
-        parent: pageParent,
-        parentId: s.string({ description: "Simple parent page ID." }),
-        title: s.string({ description: "Simple page title used with parentId." }),
-        properties: notionProperties,
-        children: s.array(notionObject, { description: "Child blocks to create with the page." }),
-        markdown: s.string({ description: "Enhanced Markdown content for the page." }),
-        icon: notionObject,
-        cover: notionObject,
-        template: notionObject,
-      },
-      { description: "The input payload for this action." },
+    inputSchema: s.withExamples(
+      s.object(
+        {
+          parent: {
+            ...pageParent,
+            description:
+              'A parent object, not a string: {"page_id":"..."}, {"data_source_id":"..."}, or {"workspace":true}. Use properties for the title. For a plain page ID and title, omit parent and use parentId + title instead. Workspace parents require a public connection or personal access token.',
+          },
+          parentId: s.string({
+            description: "Plain page ID string, not a data source ID. Use with title instead of parent.",
+          }),
+          title: s.string({
+            description:
+              "Page title for the simple parentId form. Do not combine with parent; native parent objects use properties instead.",
+          }),
+          properties: {
+            ...notionProperties,
+            description:
+              "Notion page properties. A page parent permits only the title property. For a data source parent, keys must match its schema (for example, Name). With parentId + title, the title property is generated automatically.",
+          },
+          children: s.array(notionObject, { description: "Child blocks to create with the page." }),
+          markdown: s.string({ description: "Enhanced Markdown content for the page." }),
+          icon: notionObject,
+          cover: notionObject,
+          template: notionObject,
+        },
+        { description: "The input payload for this action." },
+      ),
+      [
+        { parentId: "7b2e4c1a-9d3f-4e5b-8a6c-1f2d3e4b5a60", title: "Test Note", markdown: "Page content" },
+        {
+          parent: { page_id: "7b2e4c1a-9d3f-4e5b-8a6c-1f2d3e4b5a60" },
+          properties: { title: { title: [{ text: { content: "Test Note" } }] } },
+        },
+        {
+          parent: { data_source_id: "7b2e4c1a-9d3f-4e5b-8a6c-1f2d3e4b5a60" },
+          properties: { Name: { title: [{ text: { content: "Test Note" } }] } },
+        },
+      ],
     ),
     outputSchema: page,
   }),
@@ -442,7 +563,11 @@ export const notionActions: ActionDefinition[] = [
     inputSchema: s.object(
       {
         pageId: s.string({ minLength: 1, description: "The page ID to move." }),
-        parent: pageParent,
+        parent: {
+          ...pageParent,
+          description:
+            'Destination parent object, not a string: {"page_id":"..."} or {"data_source_id":"..."}. This action has no parentId shorthand.',
+        },
       },
       { required: ["pageId", "parent"], description: "The input payload for this action." },
     ),
@@ -704,7 +829,9 @@ export const notionActions: ActionDefinition[] = [
         filterProperties: s.array(s.string({ minLength: 1 }), {
           description: "Property IDs to include.",
         }),
-        in_trash: s.boolean({ description: "Whether to query trashed pages." }),
+        is_archived: s.boolean({
+          description: "Set to true to query archived pages; false or omitted queries non-archived pages.",
+        }),
         result_type: s.string({ description: "The Notion result type filter." }),
       },
       { required: ["dataSourceId"], description: "The input payload for this action." },
@@ -718,6 +845,66 @@ export const notionActions: ActionDefinition[] = [
     requiredScopes: notionReadScopes,
     inputSchema: paginationInput("dataSourceId", "The data source ID whose templates should be listed."),
     outputSchema: listOutput(notionObject, "Data source templates returned by Notion."),
+  }),
+  action({
+    name: "list_views",
+    operationType: "read",
+    description:
+      "List saved Notion view references with pagination. Supply databaseId for views in one database, or dataSourceId to include accessible linked views across the workspace. Retrieve each view to inspect its filters, sorts, and layout settings.",
+    requiredScopes: notionReadScopes,
+    inputSchema: s.requireAnyProperty(
+      s.object({
+        databaseId: s.string({ minLength: 1, description: "The database whose views should be listed." }),
+        dataSourceId: s.string({ minLength: 1, description: "The data source whose views should be listed." }),
+        pageSize: s.integer({ minimum: 1, maximum: 100, description: "The number of results per page." }),
+        startCursor: s.string({ description: "The next_cursor returned by the previous page." }),
+      }),
+      ["databaseId", "dataSourceId"],
+    ),
+    outputSchema: listOutput(view, "Saved view references returned by Notion."),
+  }),
+  action({
+    name: "retrieve_view",
+    operationType: "read",
+    description: "Retrieve a saved Notion view's name, layout configuration, filters, sorts, and displayed properties.",
+    requiredScopes: notionReadScopes,
+    inputSchema: idInput("viewId", "The saved view ID to retrieve."),
+    outputSchema: view,
+  }),
+  action({
+    name: "update_view",
+    operationType: "destructive",
+    description:
+      "Update a saved Notion view's name, filters, sorts, quick filters, or presentation settings. Omitted fields stay unchanged. Pass null to clear filters or sorts. Configuration type must match the existing view; this action does not change the layout type.",
+    requiredScopes: [notionUpdateContentCapability],
+    inputSchema: s.object(
+      {
+        viewId: s.string({ minLength: 1, description: "The saved view ID to update." }),
+        name: s.string({ description: "The new saved view name." }),
+        filter: s.nullable(s.record(notionValue, { description: "The saved filter. Pass null to clear it." })),
+        sorts: s.nullable(
+          s.array(
+            s.object(
+              {
+                property: s.string({ minLength: 1, description: "The property name or ID to sort by." }),
+                direction: s.stringEnum(["ascending", "descending"], { description: "The sort direction." }),
+              },
+              { required: ["property", "direction"] },
+            ),
+            { maxItems: 100, description: "Property-based sorts. Pass null to clear sorting." },
+          ),
+        ),
+        quick_filters: s.nullable(
+          s.record(s.nullable(notionObject), {
+            description:
+              "Filter-bar conditions keyed by property name or ID. Null removes a key or clears all quick filters.",
+          }),
+        ),
+        configuration: viewConfiguration,
+      },
+      { required: ["viewId"] },
+    ),
+    outputSchema: view,
   }),
   action({
     name: "list_comments",

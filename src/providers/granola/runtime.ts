@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-executors.ts";
 import type { GranolaMeeting } from "./actions.ts";
 
 import {
@@ -159,7 +159,6 @@ export async function validateGranolaCredential(
       accountId: firstFolderId,
       displayName: firstFolderName ?? firstFolderId ?? "Granola API Key",
     },
-    grantedScopes: [],
     metadata: compactObject({
       apiBaseUrl: granolaApiBaseUrl,
       validationEndpoint: "/v1/folders",
@@ -203,17 +202,13 @@ function granolaUrl(path: string, query?: Record<string, unknown>): URL {
   return url;
 }
 
-function requestGranola(
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">,
-  url: URL,
-  mode: GranolaRequestMode,
-): Promise<unknown> {
+function requestGranola(context: ApiKeyProviderContext, url: URL, mode: GranolaRequestMode): Promise<unknown> {
   return runProviderRequest({ signal: context.signal, label: "Granola" }, async (signal) => {
     const response = await context.fetcher(url.toString(), {
       method: "GET",
       headers: {
-        accept: "application/json",
-        authorization: `Bearer ${context.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Bearer ${context.apiKey}`,
         "user-agent": providerUserAgent,
       },
       signal,

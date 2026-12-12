@@ -16,6 +16,24 @@ function credential(accountId: string): ResolvedCredential {
 }
 
 export function triggerStoreTests(getDatabase: () => RuntimeDatabase): void {
+  it("isolates Source application state and atomically fences concurrent writers", async () => {
+    const store = getDatabase().triggerStore;
+    const application = { secrets: { signingSecret: "private-source-key" }, state: {}, sources: {} };
+    expect(await store.saveSourceApplication("owner", "application", null, application)).toBe(true);
+    expect(await store.saveSourceApplication("other", "application", null, application)).toBe(false);
+    expect(await store.getSourceApplication("other", "application")).toBeNull();
+    const writes = await Promise.all(
+      [1, 2].map((verifiedAt) =>
+        store.saveSourceApplication("owner", "application", 1, { ...application, state: { verifiedAt } }),
+      ),
+    );
+    expect(writes.filter(Boolean)).toHaveLength(1);
+    expect(await store.saveSourceApplication("owner", "application", 1, application)).toBe(false);
+    const current = await store.getSourceApplication("owner", "application");
+    expect(current?.revision).toBe(2);
+    expect(current?.application.state.verifiedAt).toBe(writes[0] ? 1 : 2);
+  });
+
   async function fixture() {
     const database = getDatabase();
     const connection = await database.connectionStore.set("github", "trigger-account", credential("original"));
@@ -47,6 +65,25 @@ export function triggerStoreTests(getDatabase: () => RuntimeDatabase): void {
     return { database, connection, token, record };
   }
 
+  it("lists subscriptions per connection scope", async () => {
+    const { database, token, record } = await fixture();
+    const store = database.triggerStore;
+    const other = await database.connectionStore.set("github", "scoped-account", credential("scoped"), "tenant-a");
+    await store.insertFlowTrigger(record);
+    const scopedRecord = {
+      ...record,
+      id: `subscription-${crypto.randomUUID()}`,
+      connectionId: other.id,
+      connectionRevision: other.revision,
+      providerAccountId: "scoped",
+      tokenId: token.id,
+    };
+    await store.insertFlowTrigger(scopedRecord);
+    expect((await store.list()).map((item) => item.id)).toEqual(expect.arrayContaining([record.id, scopedRecord.id]));
+    expect((await store.list("tenant-a")).map((item) => item.id)).toEqual([scopedRecord.id]);
+    expect(await store.list("tenant-b")).toEqual([]);
+  });
+
   it("persists ownership and enforces lease expiry and stale saves", async () => {
     const { database, record } = await fixture();
     const store = database.triggerStore;
@@ -68,6 +105,12 @@ export function triggerStoreTests(getDatabase: () => RuntimeDatabase): void {
       code: "connection_has_subscriptions",
       status: 409,
     });
+    const generation = await database.connectionStore.getRetirementGeneration("github", "trigger-account");
+    await expect(database.connectionStore.delete("github", "trigger-account", connection)).rejects.toMatchObject({
+      code: "connection_has_subscriptions",
+      status: 409,
+    });
+    expect(await database.connectionStore.getRetirementGeneration("github", "trigger-account")).toBe(generation);
     await expect(
       database.connectionStore.set("github", "trigger-account", credential("different")),
     ).rejects.toMatchObject({ code: "connection_has_subscriptions" });

@@ -1,4 +1,5 @@
-import type { ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, optionalRawString, optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -68,7 +69,7 @@ async function requestOsvJson(path: string, init: RequestInit, context: OsvRunti
     const response = await context.fetcher(`${osvApiBaseUrl}${path}`, {
       ...init,
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

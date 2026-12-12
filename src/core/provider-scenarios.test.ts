@@ -18,9 +18,7 @@ function provider(overrides: Partial<ProviderDefinition>): ProviderDefinition {
 describe("resolveProviderScenario", () => {
   it("uses an explicit service mapping before its broad source categories", () => {
     expect(
-      resolveProviderScenario(
-        provider({ service: "shopify_admin", displayName: "Shopify Admin", categories: ["Productivity"] }),
-      ),
+      resolveProviderScenario(provider({ service: "shopify", displayName: "Shopify", categories: ["Productivity"] })),
     ).toBe("cross-border-ecommerce");
   });
 
@@ -49,7 +47,7 @@ describe("resolveProviderScenario", () => {
     );
   });
 
-  it.each(["hithink_finance", "financial_modeling_prep", "coinbase", "investoday_mcp", "alpaca"])(
+  it.each(["hithink_finance", "financial_modeling_prep", "coinbase", "investoday_mcp", "alpaca", "trading_212"])(
     "classifies %s as investment before broad Finance or Data categories",
     (service) => {
       expect(resolveProviderScenario(provider({ service, categories: ["Finance", "Data"] }))).toBe("investment");

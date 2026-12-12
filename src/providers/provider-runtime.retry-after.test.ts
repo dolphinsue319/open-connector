@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { readRetryAfterSeconds, withRetryAfterSeconds } from "./provider-runtime.ts";
+import {
+  createProviderRetryDetails,
+  readProviderErrorBody,
+  readRetryAfterSeconds,
+  withRetryAfterSeconds,
+} from "./provider-runtime.ts";
 
 const now = Date.parse("2026-09-26T10:00:00Z");
 
@@ -40,6 +45,26 @@ describe("readRetryAfterSeconds", () => {
   });
 });
 
+describe("createProviderRetryDetails", () => {
+  it("merges a resolved delay without mutating the original details", () => {
+    const details = { message: "Limited", retryAfterSeconds: 10 };
+    expect(createProviderRetryDetails(details, 0)).toEqual({ message: "Limited", retryAfterSeconds: 0 });
+    expect(details).toEqual({ message: "Limited", retryAfterSeconds: 10 });
+  });
+
+  it("preserves non-record bodies and creates details for an absent body", () => {
+    expect(createProviderRetryDetails("Limited", 50)).toEqual({ body: "Limited", retryAfterSeconds: 50 });
+    expect(createProviderRetryDetails(undefined, 50)).toEqual({ retryAfterSeconds: 50 });
+  });
+
+  it("preserves the original details when no delay is available", () => {
+    const details = { message: "Limited" };
+    expect(createProviderRetryDetails(details, undefined)).toBe(details);
+    expect(createProviderRetryDetails("Limited", undefined)).toBe("Limited");
+    expect(createProviderRetryDetails(undefined, undefined)).toBeUndefined();
+  });
+});
+
 describe("withRetryAfterSeconds", () => {
   it("attaches retryAfterSeconds to record details on a 429 and a 503", () => {
     for (const status of [429, 503]) {
@@ -64,5 +89,28 @@ describe("withRetryAfterSeconds", () => {
     );
     expect(withRetryAfterSeconds(new Response(null, { status: 429 }), details)).toBe(details);
     expect(withRetryAfterSeconds(new Response(null, { status: 429 }))).toBeUndefined();
+  });
+});
+
+describe("readProviderErrorBody", () => {
+  it.each([
+    ['{"error":{"message":"slow down"}}', { error: { message: "slow down" } }],
+    ["slow down", "slow down"],
+    ["", {}],
+  ])("reads JSON, plain text and empty error bodies: %j", async (body, expected) => {
+    expect(await readProviderErrorBody(new Response(body as string, { status: 429 }), "Test")).toEqual(expected);
+  });
+
+  it("falls back without retaining an oversized error body", async () => {
+    expect(await readProviderErrorBody(new Response("x".repeat(65 * 1024)), "Test")).toEqual({});
+  });
+
+  it("preserves the caller's cancellation reason while reading the body", async () => {
+    const controller = new AbortController();
+    const response = new Response(new ReadableStream({ start() {} }));
+    const reason = new Error("Cancelled by caller");
+    const result = readProviderErrorBody(response, "Test", controller.signal);
+    controller.abort(reason);
+    await expect(result).rejects.toBe(reason);
   });
 });

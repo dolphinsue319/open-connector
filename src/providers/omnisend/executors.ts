@@ -1,15 +1,11 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean, optionalNumber, optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  providerUserAgent,
-  ProviderRequestError,
-  requiredInputString,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerUserAgent, ProviderRequestError, requiredInputString } from "../provider-runtime.ts";
 
 const service = "omnisend";
 const omnisendApiBaseUrl = "https://api.omnisend.com/api";
@@ -21,10 +17,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: omnisendApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Omnisend-API-Key " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-    if (!headers.has("omnisend-version")) headers.set("omnisend-version", omnisendApiVersion);
-  },
+  defaultHeaders: { "accept": "application/json", "omnisend-version": omnisendApiVersion },
 });
 
 const contactBodyKeys = [
@@ -111,7 +104,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: "omnisend",
         displayName: "Omnisend API Key",
       },
-      grantedScopes: [],
       metadata: compactObject({
         apiBaseUrl: omnisendApiBaseUrl,
         apiVersion: omnisendApiVersion,
@@ -350,8 +342,8 @@ async function omnisendFetch(input: OmnisendRequestOptions): Promise<Response> {
 
 function omnisendHeaders(apiKey: string, hasBody: boolean): Record<string, string> {
   const headers: Record<string, string> = {
-    accept: "application/json",
-    authorization: `Omnisend-API-Key ${apiKey}`,
+    "accept": "application/json",
+    "authorization": `Omnisend-API-Key ${apiKey}`,
     "omnisend-version": omnisendApiVersion,
     "user-agent": providerUserAgent,
   };

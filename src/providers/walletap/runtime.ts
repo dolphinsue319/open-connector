@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, optionalInteger, optionalString } from "../../core/cast.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
@@ -127,7 +128,7 @@ export async function validateWalletapCredential(
   signal?: AbortSignal,
 ): Promise<CredentialValidationResult> {
   await requestWalletapData({ apiKey, path: "/api/templates", query: { limit: 1 }, fetcher, signal });
-  return { profile: { accountId: "walletap", displayName: "Walletap API Key" }, grantedScopes: [], metadata: {} };
+  return { profile: { accountId: "walletap", displayName: "Walletap API Key" }, metadata: {} };
 }
 
 function requirePassIdentifier(input: Record<string, unknown>): void {
@@ -143,7 +144,7 @@ async function requestWalletapData(input: WalletapRequestInput): Promise<{ data:
     const response = await input.fetcher(url, {
       method: input.method ?? "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
         "x-api-key": input.apiKey,

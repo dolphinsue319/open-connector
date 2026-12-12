@@ -37,6 +37,7 @@
     "providers": "Providers",
     "marketplace": "Marketplace",
     "oauthApps": "OAuth Apps",
+    "oauthClients": "OAuth Clients",
     "actions": "Actions",
     "runs": "Runs",
     "access": "API Key",
@@ -67,6 +68,9 @@
       },
       "oauthApps": {
         "title": "OAuth Apps"
+      },
+      "oauthClients": {
+        "title": "OAuth Clients"
       },
       "actions": {
         "title": "Actions"
@@ -413,13 +417,21 @@
       "callbackUrl": "Callback URL",
       "clientId": "Client ID",
       "clientSecret": "Client Secret",
-      "storedSecretHint": "Stored secret is not shown. Enter it again when saving changes.",
+      "storedSecretHint": "Leave blank to keep the saved secret. Enter a new value to replace it.",
+      "clearSecret": "Clear saved {{name}} when saving",
       "saving": "Saving OAuth client...",
       "saved": "OAuth client saved.",
       "failed": "Failed to save OAuth client.",
       "resetting": "Resetting OAuth client...",
       "reset": "OAuth client reset.",
-      "resetFailed": "Failed to reset OAuth client."
+      "resetFailed": "Failed to reset OAuth client.",
+      "useDefaultScopes": "Use default permissions",
+      "scopeLabel": "OAuth scopes",
+      "emptyScopes": "Only the basic permissions needed to connect will be requested.",
+      "removeScope": "Remove {{scope}}",
+      "scopePlaceholder": "Add a scope",
+      "additionalScopes": "Additional permissions",
+      "advancedScopes": "Advanced settings"
     },
     "execution": {
       "executable": "Executable",
@@ -445,6 +457,75 @@
     "dialog": {
       "configureTitle": "Configure {{name}} OAuth App",
       "editTitle": "Edit {{name}} OAuth App"
+    }
+  },
+  "oauthClients": {
+    "title": "OAuth Clients",
+    "description": "Manage clients that connect to the MCP endpoint with OAuth 2.1.",
+    "newClient": "New client",
+    "emptyTitle": "No OAuth clients",
+    "emptyDescription": "Register a client to let MCP clients connect with OAuth.",
+    "clientName": "Client name",
+    "clientId": "Client ID",
+    "registration": "Registration",
+    "authMethod": "Token endpoint auth",
+    "redirectUris": "Redirect URIs",
+    "redirectUrisHint": "One URI per line. HTTPS, or HTTP for loopback only.",
+    "scopes": "Scopes",
+    "created": "Created",
+    "confidential": "Confidential",
+    "public": "Public",
+    "registrationType": {
+      "manual": "Manual",
+      "dcr": "Dynamic (DCR)",
+      "cimd": "Metadata (CIMD)"
+    },
+    "authMethodValue": {
+      "none": "Public (none)",
+      "client_secret_basic": "Basic",
+      "client_secret_post": "Post body"
+    },
+    "edit": "Edit",
+    "rotateSecret": "Rotate secret",
+    "delete": "Delete",
+    "save": "Save",
+    "create": "Create client",
+    "createDialog": {
+      "title": "New OAuth client",
+      "description": "Register a client for OAuth 2.1 authorization."
+    },
+    "editDialog": {
+      "title": "Edit {{name}}",
+      "description": "Update the client name, redirect URIs, and scopes."
+    },
+    "deleteDialog": {
+      "title": "Delete {{name}}",
+      "description": "This revokes every token issued to this client and cannot be undone.",
+      "confirm": "Delete client"
+    },
+    "secret": {
+      "title": "Client secret for {{name}}",
+      "description": "Copy this secret now.",
+      "warning": "This secret is shown only once and cannot be retrieved later.",
+      "copy": "Copy",
+      "copied": "Copied",
+      "done": "Done"
+    },
+    "toasts": {
+      "created": "Client created.",
+      "updated": "Client updated.",
+      "rotated": "Secret rotated.",
+      "deleted": "Client deleted.",
+      "saveFailed": "Could not save the client.",
+      "rotateFailed": "Could not rotate the secret.",
+      "deleteFailed": "Could not delete the client."
+    },
+    "errors": {
+      "nameRequired": "Client name is required.",
+      "redirectUriRequired": "At least one redirect URI is required.",
+      "redirectUriInvalid": "Redirect URIs must be absolute HTTPS URLs, or HTTP on loopback.",
+      "scopeInvalid": "Unsupported scope selected.",
+      "loadFailed": "Could not load OAuth clients."
     }
   },
   "actions": {
@@ -724,7 +805,12 @@
       "urlError": "Enter a full HTTP or HTTPS URL without credentials, query parameters, or a fragment.",
       "authLabel": "Runtime authentication",
       "tokenAuth": "Use a Runtime Token",
+      "oauthAuth": "OAuth 2.1",
       "noAuth": "Authentication is off",
+      "oauthHelp": "MCP clients discover the OAuth 2.1 authorization server automatically. Dynamic client registration is available if your client needs it.",
+      "oauthPkceNote": "PKCE S256 is mandatory, and the resource parameter (the MCP resource URI) must be sent on the authorize and token requests.",
+      "oauthDiscovery": "OAuth 2.1 discovery endpoints",
+      "oauthCliSdkNote": "OAuth 2.1 applies to MCP clients. The CLI and SDK examples below authenticate with Runtime Tokens, which an OAuth-only gateway rejects: set the gateway auth mode to mixed, or supply an OAuth access token for these examples.",
       "tokenHelp": "Create a token, then replace <RUNTIME_TOKEN> in the examples. Tokens are never stored on this page.",
       "createToken": "Create a Runtime Token",
       "tokenDifferenceTitle": "Which key do I need?",
@@ -840,5 +926,39 @@
       "auth_error": "Invalid project key"
     },
     "retry": "Check again"
+  },
+  "customMcp": {
+    "service": "Service identifier",
+    "serviceHelp": "Lowercase letters, digits, underscores or hyphens. Cannot be changed after creation.",
+    "add": "Add MCP service",
+    "description": "Connect a remote MCP server and discover its tools.",
+    "name": "Name",
+    "endpoint": "MCP endpoint",
+    "transport": "Transport",
+    "auth": "Authentication",
+    "noAuth": "No authentication",
+    "headers": "API key / Headers",
+    "headerHelp": "Define authentication headers here. Enter their values when creating a connection.",
+    "headerName": "Header name",
+    "prefix": "Prefix (optional)",
+    "removeHeader": "Remove header",
+    "addHeader": "Add header",
+    "oauthHelp": "Leave Client ID empty to register automatically. Authorize your account after adding the service.",
+    "manualOAuth": "Set OAuth endpoints manually",
+    "issuer": "Authorization server URL",
+    "authorizationUrl": "Authorization endpoint",
+    "tokenUrl": "Token endpoint",
+    "scopes": "Scopes (space-separated)",
+    "working": "Connecting…",
+    "settings": "MCP service",
+    "save": "Save",
+    "syncConnection": "Connection for tool discovery",
+    "synced": "{{count}} tools, last synced {{time}}",
+    "notSynced": "Connect an account to discover tools.",
+    "syncFailed": "Tool discovery failed. Check the connection and endpoint, then retry.",
+    "sync": "Sync tools",
+    "disable": "Disable",
+    "enable": "Enable",
+    "delete": "Delete service"
   }
 }

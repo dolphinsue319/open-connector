@@ -1,14 +1,10 @@
 import type { CredentialValidationResult, ProviderExecutors } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineApiKeyProviderExecutors,
-  ProviderRequestError,
-  providerUserAgent,
-  requiredResponseRecord,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { ProviderRequestError, providerUserAgent, requiredResponseRecord } from "../provider-runtime.ts";
 
 export const peopledatalabsApiBaseUrl = "https://api.peopledatalabs.com";
 const validationSearchPath = "/v5/person/search";
@@ -74,7 +70,6 @@ export async function validatePeopledatalabsCredential(
     profile: {
       accountId: "peopledatalabs-api-key",
       displayName: "People Data Labs API Key",
-      grantedScopes: [],
     },
     metadata: compactObject({
       apiBaseUrl: peopledatalabsApiBaseUrl,
@@ -159,7 +154,7 @@ async function requestPdl(input: PdlRequestInput): Promise<unknown> {
     response = await input.fetcher(url.toString(), {
       method: input.method,
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "x-api-key": input.apiKey,
         "user-agent": providerUserAgent,

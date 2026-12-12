@@ -2,7 +2,9 @@ import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } f
 import type { OomnitzaActionContext } from "./runtime.ts";
 
 import { optionalString } from "../../core/cast.ts";
-import { defineProviderExecutors, defineProviderProxy, requireApiKeyCredential } from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import { oomnitzaActionHandlers, resolveOomnitzaCredential, validateOomnitzaCredential } from "./runtime.ts";
 
 const service = "oomnitza";
@@ -34,9 +36,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
     ).baseUrl;
   },
   auth: { type: "api_key_header", name: "Authorization2" },
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {

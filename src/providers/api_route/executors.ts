@@ -1,10 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { looseArray, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   providerInputError,
   ProviderRequestError,
   providerResponseError,
@@ -20,12 +20,10 @@ const apiBaseUrl = "https://global.api-route.com/v1";
 const inferenceTimeoutMs = 300_000;
 
 type ActionHandler = (input: Record<string, unknown>, context: ApiKeyProviderContext) => Promise<unknown>;
-type RequestContext = Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">;
 
 interface ApiRouteRequest {
   path: "/models" | "/chat/completions";
   body?: Record<string, unknown>;
-  phase?: "validate" | "execute";
 }
 
 const handlers: ProviderActionHandlers<"api_route", ActionHandler> = {
@@ -53,13 +51,9 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
 
 export const credentialValidators: CredentialValidators = {
   async apiKey(input, { fetcher, signal }) {
-    const payload = await requestApiRoute(
-      { path: "/models", phase: "validate" },
-      { apiKey: input.apiKey, fetcher, signal },
-    );
+    const payload = await requestApiRoute({ path: "/models" }, { apiKey: input.apiKey, fetcher, signal });
     return {
       profile: { displayName: "API Route API Key" },
-      grantedScopes: [],
       metadata: {
         validationEndpoint: "/models",
         availableModels: looseArray(payload.data)
@@ -70,7 +64,7 @@ export const credentialValidators: CredentialValidators = {
   },
 };
 
-function requestApiRoute(input: ApiRouteRequest, context: RequestContext): Promise<Record<string, unknown>> {
+function requestApiRoute(input: ApiRouteRequest, context: ApiKeyProviderContext): Promise<Record<string, unknown>> {
   return runProviderRequest(
     {
       signal: context.signal,
@@ -81,7 +75,7 @@ function requestApiRoute(input: ApiRouteRequest, context: RequestContext): Promi
       const response = await context.fetcher(`${apiBaseUrl}${input.path}`, {
         method: input.body === undefined ? "GET" : "POST",
         headers: {
-          authorization: `Bearer ${context.apiKey}`,
+          "authorization": `Bearer ${context.apiKey}`,
           "content-type": "application/json",
           "user-agent": providerUserAgent,
         },
@@ -99,9 +93,8 @@ function requestApiRoute(input: ApiRouteRequest, context: RequestContext): Promi
           optionalString(optionalRecord(error?.error)?.message) ??
           optionalString(error?.message) ??
           `API Route request failed with HTTP ${response.status}`;
-        const status =
-          input.phase === "validate" && (response.status === 401 || response.status === 403) ? 400 : response.status;
-        throw new ProviderRequestError(status, message, payload);
+        const status = response.status;
+        throw new ProviderRequestError(status, message, payload, status === 429 ? "rate_limited" : "provider_error");
       }
       const result = requiredResponseRecord(payload, "API Route response");
       if (input.path === "/models" && !Array.isArray(result.data)) {

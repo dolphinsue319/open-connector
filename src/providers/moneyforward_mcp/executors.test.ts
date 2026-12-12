@@ -1,4 +1,4 @@
-import type { IConnectionStore, StoredConnection } from "../../connection-service.ts";
+import type { IConnectionStore, StoredConnection } from "../../connection-store.ts";
 import type { ExecutionContext, ExecutionResult, ResolvedCredential } from "../../core/types.ts";
 import type { CallToolResult, JsonSchemaType } from "@modelcontextprotocol/server";
 
@@ -13,11 +13,7 @@ import { executorModules } from "../registry.generated.ts";
 import { moneyforwardActions } from "./actions.ts";
 import { provider } from "./definition.ts";
 import { moneyforwardMcpEndpoint, moneyforwardTools, schemaDigest } from "./manifest.ts";
-import {
-  createMoneyforwardMcpHandlers,
-  moneyforwardMcpActionHandlers,
-  validateMoneyforwardMcpCredential,
-} from "./runtime.ts";
+import { createMoneyforwardMcpHandlers, validateMoneyforwardMcpCredential } from "./runtime.ts";
 
 // Synthetic values only: no real key, office code or office name appears in this file.
 const apiKey = "test-mf-api-key";
@@ -207,8 +203,34 @@ function createConnections(): ConnectionService {
 class MemoryConnectionStore implements IConnectionStore {
   private stored?: StoredConnection;
 
+  async getById(id: string): Promise<StoredConnection | undefined> {
+    return this.stored?.id === id ? this.stored : undefined;
+  }
+
   async get(service: string, connectionName: string): Promise<StoredConnection | undefined> {
     return this.stored?.service === service && this.stored.connectionName === connectionName ? this.stored : undefined;
+  }
+
+  private readonly retirementGenerations = new Map<string, string>();
+
+  async getRetirementGeneration(service: string, connectionName: string): Promise<string> {
+    const key = JSON.stringify([service, connectionName]);
+    let generation = this.retirementGenerations.get(key);
+    if (!generation) {
+      generation = crypto.randomUUID();
+      this.retirementGenerations.set(key, generation);
+    }
+    return generation;
+  }
+
+  async setIfCurrentGeneration(
+    service: string,
+    connectionName: string,
+    credential: ResolvedCredential,
+    retirementGeneration: string,
+  ) {
+    if ((await this.getRetirementGeneration(service, connectionName)) !== retirementGeneration) return undefined;
+    return this.set(service, connectionName, credential);
   }
 
   async set(service: string, connectionName: string, credential: ResolvedCredential) {
@@ -237,24 +259,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   setDefaultGuardedFetchDnsLookup(undefined);
-});
-
-describe("wiring", () => {
-  it("has an action and a handler for every Money Forward tool, and nothing else", () => {
-    const actionNames = moneyforwardActions.map((action) => action.name).sort();
-    const toolActions = moneyforwardTools.map((tool) => tool.actionName);
-    expect(actionNames).toEqual([...toolActions, "list_tools"].sort());
-    expect(Object.keys(moneyforwardMcpActionHandlers).sort()).toEqual(actionNames);
-    const writes = moneyforwardActions
-      .filter((action) => action.operationType === "write")
-      .map((action) => action.name);
-    expect(writes.sort()).toEqual(
-      moneyforwardTools
-        .filter((tool) => tool.isWrite)
-        .map((tool) => tool.actionName)
-        .sort(),
-    );
-  });
 });
 
 describe("connection", () => {

@@ -6,7 +6,9 @@ import type {
 } from "../../core/types.ts";
 import type { GistActionContext } from "./runtime-shared.ts";
 
-import { defineProviderExecutors, defineProviderProxy, requireBearerCredential } from "../provider-runtime.ts";
+import { requireBearerCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import { gistApiBaseUrl, gistApiVersion, gistDefaultAcceptHeader } from "./runtime-shared.ts";
 import { gistActionHandlers, validateGistCredential } from "./runtime.ts";
 
@@ -17,10 +19,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: gistApiBaseUrl,
   auth: { type: "bearer" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", gistDefaultAcceptHeader);
-    if (!headers.has("x-github-api-version")) headers.set("x-github-api-version", gistApiVersion);
-  },
+  defaultHeaders: { "accept": gistDefaultAcceptHeader, "x-github-api-version": gistApiVersion },
 });
 
 export const executors: ProviderExecutors = defineProviderExecutors<GistActionContext>({

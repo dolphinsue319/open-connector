@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -95,7 +95,6 @@ export async function validateAssuredPlatformCredential(
       accountId: optionalString(user.id),
       displayName: accountLabel(user),
     },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: assuredPlatformApiBaseUrl,
       validationEndpoint: currentUserPath,
@@ -115,7 +114,7 @@ async function requestAssuredPlatformJson(
     }
     const response = await context.fetcher(url, {
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "user-agent": providerUserAgent,
         "x-api-key": context.apiKey,
       },

@@ -136,6 +136,27 @@ curl -s -X PUT http://localhost:3000/api/connections/example \
 
 The accepted keys come from the provider's `auth[].fields`.
 
+### MQTT connections
+
+MQTT requires a broker with a `ws://` or `wss://` listener. Raw `mqtt://` and `mqtts://`
+connections, client TLS certificates and custom certificate authorities are not supported.
+Private-network brokers require a self-hosted Node deployment with
+`OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK` enabled; Cloudflare Workers cannot reach LAN brokers.
+
+The default protocol is MQTT 3.1.1. Set `protocolVersion` to `5.0` for MQTT 5; a failed
+handshake does not retry with a different version. Each action opens a new clean connection
+and closes it before returning, using a random Client ID unless `clientId` is configured.
+
+For Alibaba Cloud ApsaraMQ device authentication, configure `aliyunInstanceId` and a
+`clientId` in `GroupID@@@DeviceID` format. Supply both `aliyunDeviceAccessKeyId` and
+`aliyunDeviceAccessKeySecret` together, either in the saved connection or in each action.
+Other cloud-vendor signing schemes are not supported.
+
+`publish_message` accepts UTF-8 or base64 payloads, QoS 0, 1 or 2, and optional retain.
+`receive_messages` collects at most 100 messages over at most 30 seconds. It does not keep
+a background subscription or offline inbox; non-retained messages between calls are missed.
+The provider has no workflow trigger or generic HTTP proxy.
+
 ## OAuth2 Connections
 
 OAuth2 providers require your own provider OAuth app. List OAuth-capable providers and copy the
@@ -168,7 +189,7 @@ curl -s -X PUT http://localhost:3000/api/oauth/configs/github \
   -d '{"clientId":"...","clientSecret":"..."}'
 ```
 
-By default, authorization requests include every scope declared by the provider. A deployment that
+By default, authorization requests cover the provider's ordinary capabilities. A deployment that
 needs a smaller permission surface can save `requestedScopes` with the OAuth client configuration:
 
 ```bash
@@ -177,10 +198,54 @@ curl -s -X PUT http://localhost:3000/api/oauth/configs/github \
   -d '{"clientId":"...","clientSecret":"...","requestedScopes":["read:user"]}'
 ```
 
-Every requested scope must come from the provider's declared `auth[].scopes`. The runtime rejects
-unknown scopes instead of silently expanding authorization. Omit `requestedScopes` to keep the
-provider defaults; when present, the array must contain at least one scope. Config summaries expose
-both `requestedScopes` and the resulting `effectiveScopes`.
+Omit `requestedScopes` to keep the provider defaults. An explicit array replaces them, including
+an empty array; the runtime adds only `requiredScopes` needed for connection validation or renewal.
+Unknown scopes are accepted and upstream APIs determine actual permissions. Config summaries expose
+both `requestedScopes` and the resulting `effectiveScopes`, which describe a future request, not a grant.
+
+The connection form displays only curated extra permissions, such as GitHub repository deletion.
+These options have localized labels and descriptions and extend the defaults when selected.
+Use advanced scope settings to replace the default request with your own list.
+Editing the same OAuth client's credentials in the console preserves its saved scope selection;
+replacing the client uses provider defaults.
+
+For Google Drive, configure the optional `drive.file` scope to access only files created by the app
+or explicitly selected/shared with the app by the user:
+
+```bash
+curl -s -X PUT http://localhost:3000/api/oauth/configs/googledrive \
+  -H 'content-type: application/json' \
+  -d '{"clientId":"...","clientSecret":"...","requestedScopes":["https://www.googleapis.com/auth/drive.file"]}'
+```
+
+Start a new OAuth authorization after saving this configuration. Changing it does not narrow an
+existing token's grants; revoke existing broad access in Google before reconnecting if you need to
+verify a connection with only `drive.file`. Omitting `requestedScopes` retains the existing full
+Drive mode. Service Account and custom credential configuration are unchanged.
+
+The host application supplies the [Google Picker UI](https://developers.google.com/workspace/drive/api/guides/picker)
+and passes the selected file or folder ID to OpenConnector. Use the same Google Cloud project for
+Picker and the OAuth client. Selecting a folder does not grant access to all existing descendants.
+To upload a generated file into an authorized My Drive or Shared Drive folder, call
+`googledrive.files.create` with that folder ID in `parents` and the file content in `text` or `contentBase64`.
+Use `googledrive.files.get` to read an authorized file and `googledrive.files.update` to modify one.
+
+With `drive.file`, `googledrive.files.list` only returns files the app can access; it cannot enumerate
+the user's entire Drive or replace Picker for discovering files not yet authorized to the app.
+The scope also supports the existing `files.copy`, `files.delete`, `files.export`, `files.generateIds`,
+`files.listLabels`, and `files.modifyLabels` actions, subject to the user's file permissions. It does
+not support `files.emptyTrash` or all Shared Drive administration actions.
+Shared Drive inputs depend on the action:
+
+- `files.list` accepts `supportsAllDrives` and `includeItemsFromAllDrives`.
+- `files.get` accepts `includeSharedDrives` (defaults to `true`), which the connector maps to Google's
+  `supportsAllDrives` parameter.
+- `files.create` and `files.update` enable Shared Drive support automatically and do not accept a
+  `supportsAllDrives` input.
+
+These settings do not grant additional permissions.
+See [Google's Drive scope guide](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+for the per-file access model.
 
 A provider whose OAuth app is registered with a different redirect URI, for example a native app's
 custom scheme, can save it as `redirectUri` with the client configuration:
@@ -226,7 +291,7 @@ curl -s -X POST http://localhost:3000/api/oauth/authorizations \
   -d '{"service":"github","connectionName":"work","clientId":"...","clientSecret":"..."}'
 ```
 
-Connection-scoped OAuth client requests may include the same validated `requestedScopes` subset.
+Connection-scoped OAuth client requests follow the same `requestedScopes` replacement and normalization rules: unknown scopes and explicit empty arrays are accepted, whitespace and duplicates are removed, and connection prerequisites are added automatically.
 
 The callback URL is still the deployment's `/oauth/callback` (for example,
 `https://connect.example.com/oauth/callback`), and the connection keeps the supplied app values

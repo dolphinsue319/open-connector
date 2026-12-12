@@ -14,13 +14,13 @@ import {
   optionalString,
   requiredString,
 } from "../../core/cast.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineProviderExecutors,
-  defineProviderProxy,
   providerResponseError,
   providerUserAgent,
   ProviderRequestError,
-  requireApiKeyCredential,
   requiredResponseRecord,
 } from "../provider-runtime.ts";
 
@@ -94,7 +94,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: `docsautomator:token:${createHash("sha256").update(input.apiKey).digest("hex").slice(0, 16)}`,
         displayName: "DocsAutomator API Key",
       },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl,
         validationEndpoint: "/queue/stats",
@@ -230,8 +229,8 @@ async function request(input: {
     response = await input.fetcher(url, {
       method: input.method ?? "GET",
       headers: compactObject({
-        accept: "application/json",
-        authorization: `Bearer ${input.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Bearer ${input.apiKey}`,
         "content-type": input.body === undefined ? undefined : "application/json",
         "user-agent": providerUserAgent,
       }) as Record<string, string>,

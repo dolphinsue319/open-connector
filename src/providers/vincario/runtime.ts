@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { createHash } from "node:crypto";
 import { optionalRecord, optionalString } from "../../core/cast.ts";
@@ -75,7 +76,6 @@ export async function validateCredential(
   const balance = await request({ id: "balance", path: "balance.json" }, context, "validate");
   return {
     profile: { displayName: "Vincario API Credential" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: vincarioApiBaseUrl, balance },
   };
 }
@@ -98,7 +98,7 @@ function vinFrom(input: Record<string, unknown>): string {
 async function request(definition: Definition, context: VincarioContext, phase: "validate" | "execute") {
   return runProviderRequest({ label: "Vincario", signal: context.signal }, async (signal) => {
     const response = await context.fetcher(buildUrl(definition, context.apiKey, context.secretKey), {
-      headers: { accept: "application/json", "user-agent": providerUserAgent },
+      headers: { "accept": "application/json", "user-agent": providerUserAgent },
       signal,
     });
     const text = await response.text();

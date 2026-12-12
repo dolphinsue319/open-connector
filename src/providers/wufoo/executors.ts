@@ -5,7 +5,9 @@ import type {
   ProviderProxyExecutor,
 } from "../../core/types.ts";
 
-import { defineProviderExecutors, defineProviderProxy, requireApiKeyCredential } from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   buildWufooApiBaseUrl,
   createWufooContext,
@@ -39,3 +41,9 @@ export const credentialValidators: CredentialValidators = {
     return validateWufooCredential(input.values, input.apiKey, fetcher, signal);
   },
 };
+
+import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
+
+import { wufooFormEntry } from "./trigger-on-form-entry.ts";
+
+export const triggers: readonly IntegrationDefinition[] = [wufooFormEntry];

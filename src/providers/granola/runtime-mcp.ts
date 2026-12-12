@@ -1,5 +1,5 @@
 import type { CredentialValidationResult, CredentialValidatorOptions, ResolvedCredential } from "../../core/types.ts";
-import type { OAuthProviderContext, ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { OAuthProviderContext, ProviderActionHandlers, ProviderRuntimeHandler } from "../provider-executors.ts";
 import type { GranolaMeeting } from "./actions.ts";
 import type { Client } from "@modelcontextprotocol/client";
 
@@ -148,7 +148,7 @@ function withGranolaClient<T>(
         endpoint: new URL(granolaMcpEndpoint),
         transport: "streamable_http",
         fetcher: context.fetcher,
-        headers: { authorization: `Bearer ${context.accessToken}`, "user-agent": providerUserAgent },
+        headers: { "authorization": `Bearer ${context.accessToken}`, "user-agent": providerUserAgent },
         redirect: "manual",
         signal,
         mapError(error) {

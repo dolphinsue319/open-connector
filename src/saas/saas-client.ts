@@ -1,3 +1,4 @@
+import type { ExecutionFailureKind } from "../core/execution-error.ts";
 import type { RemoteHttpFailure } from "../core/remote-http.ts";
 import type { ProxyRequestInput, ProxyResponse } from "../core/types.ts";
 import type { ManagedProject } from "../server/storage/saas-project-store.ts";
@@ -45,6 +46,8 @@ export interface SaasConnectionRequest {
   alias: string | null;
   authorizationUrl: string;
   connectedAccountId: string | null;
+  /** Set by current SaaS deployments; older ones omit it. Connect does not read it. */
+  webhookId?: string | null;
   errorCode: string | null;
   errorMessage: string | null;
   expiresAt: string;
@@ -355,7 +358,10 @@ export class SaasClient {
           label: "SaaS",
           timeoutMs: execution ? 300_000 : 30_000,
           fetcher: this.fetcher,
-          init: { ...init, headers: { authorization: `Bearer ${project.apiKey}`, "content-type": "application/json" } },
+          init: {
+            ...init,
+            headers: { "authorization": `Bearer ${project.apiKey}`, "content-type": "application/json" },
+          },
         },
         async (response, signal) => {
           const json = await readRemoteJson(response, {
@@ -511,6 +517,7 @@ async function createSchemas() {
       alias: z.string().nullable(),
       authorizationUrl: z.url({ protocol: /^https$/ }),
       connectedAccountId: identifier.nullable(),
+      webhookId: identifier.nullable().optional(),
       errorCode: z.string().nullable(),
       errorMessage: z.string().nullable(),
       expiresAt: z.iso.datetime(),
@@ -562,4 +569,23 @@ async function createSchemas() {
     executionFailureSchema,
     executionIdentifier,
   };
+}
+
+/** Translate the remote HTTP contract at the SaaS boundary. */
+export function saasExecutionFailureKind(error: SaasError): ExecutionFailureKind {
+  const kinds: Record<SaasError["status"], ExecutionFailureKind> = {
+    400: "invalid_input",
+    402: "payment_required",
+    403: "forbidden",
+    404: "not_found",
+    409: "conflict",
+    413: "too_large",
+    429: "rate_limited",
+    500: "internal",
+    501: "unsupported",
+    502: "upstream",
+    503: "unavailable",
+    504: "timeout",
+  };
+  return kinds[error.status];
 }

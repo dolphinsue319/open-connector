@@ -7,15 +7,14 @@ import type {
 
 import { createHash } from "node:crypto";
 import { optionalNumber, optionalRecord, optionalString, requiredRecord, requiredString } from "../../core/cast.ts";
+import { requireCustomCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors, mapProviderActionHandlers } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  mapProviderActionHandlers,
   providerInputError,
   providerResponseError,
   ProviderRequestError,
   readProviderJsonBody,
-  requireCustomCredential,
 } from "../provider-runtime.ts";
 import { panjivaActionSpecs } from "./actions.ts";
 const service = "panjiva",
@@ -82,9 +81,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
       };
     },
   },
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 export const credentialValidators: CredentialValidators = {
   async customCredential(input, { fetcher, signal }) {
@@ -98,7 +95,6 @@ export const credentialValidators: CredentialValidators = {
     const hash = createHash("sha256").update(context.clientId).digest("hex");
     return {
       profile: { accountId: `panjiva:${hash}`, displayName: "Panjiva Account" },
-      grantedScopes: [],
       metadata: {},
     };
   },

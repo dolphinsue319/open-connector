@@ -130,6 +130,12 @@ export type OAuth2AuthDefinition = {
   type: "oauth2";
   /** Provider authorization endpoint used to build the browser consent URL. */
   authorizationUrl: string;
+  /** Validated authorization server identity for discovered OAuth providers. */
+  issuer?: string;
+  /** Whether authorization responses must include the discovered issuer. */
+  requireIssuer?: boolean;
+  /** MCP resource binding sent in authorization and token requests. */
+  resource?: string;
   /** Provider token endpoint used to exchange an authorization code. */
   tokenUrl: string;
   /** Provider token endpoint used to refresh an access token. Defaults to tokenUrl. */
@@ -143,12 +149,9 @@ export type OAuth2AuthDefinition = {
   revocationUrl?: string;
   /** Default OAuth scopes when no requestedScopes or authorization options are selected. */
   scopes: string[];
-  /**
-   * Additional scopes available for explicit selection through requestedScopes or authorization
-   * options. requestedScopes replaces the default list; default scopes are not added automatically.
-   */
-  optionalScopes?: string[];
-  /** Selectable provider-native OAuth scopes for programmatic connections. */
+  /** Scopes added before authorization for identity validation or token renewal; never a grant check. */
+  requiredScopes?: string[];
+  /** Curated extra permissions with localizable explanations; ordinary access belongs in scopes. */
   authorizationOptions?: OAuthAuthorizationOption[];
   /** Separator used when joining OAuth scopes. Defaults to a space. */
   scopeSeparator?: " " | ",";
@@ -209,10 +212,7 @@ export interface OAuthAuthorizationOption {
   id: string;
   label: string;
   description: string;
-  required: boolean;
-  defaultSelected: boolean;
   risk: "standard" | "sensitive" | "destructive";
-  requires?: string[];
 }
 
 /**
@@ -244,6 +244,8 @@ export type ActionDefinition = {
   description: string;
   /** Whether the action reads, changes, or destructively changes provider state. */
   operationType: ActionOperationType;
+  /** Explicit supported credential types. Omission inherits the provider's capabilities. */
+  authTypes?: AuthType[];
   /** Provider-native OAuth scopes, permission names, or capability strings needed for this action. */
   requiredScopes: string[];
   /** Provider-native permissions or scopes users must grant. */
@@ -358,15 +360,28 @@ export interface TransitFileStream {
   name: string;
   mimeType: string;
   signal?: AbortSignal;
+  /** Opaque scope the file is bound to; omitted for a file that belongs to no scope. */
+  scope?: string;
+}
+
+/**
+ * The scope a transit file is created in or read from. Omit it for operator access, which sees every file. Pass
+ * `{ scope }` to see only files bound to that scope, and `{}` to see only files bound to no scope. Any other file
+ * reads as not found.
+ */
+export interface TransitFileAccess {
+  scope?: string;
 }
 
 export interface TransitFileStore {
   readonly maxBytes: number;
-  create(file: File): Promise<TransitFileUpload>;
+  create(file: File, options?: TransitFileAccess): Promise<TransitFileUpload>;
   /** Available only on backends that can store unknown-length streams without buffering the file. */
   createFromStream?(file: TransitFileStream): Promise<TransitFileUpload>;
-  read(fileId: string): Promise<TransitFileRead>;
-  delete(fileId: string): Promise<boolean>;
+  read(fileId: string, access?: TransitFileAccess): Promise<TransitFileRead>;
+  /** Stream a stored file for provider uploads without materializing its bytes. */
+  response?(fileId: string, access?: TransitFileAccess): Promise<Response>;
+  delete(fileId: string, access?: TransitFileAccess): Promise<boolean>;
 }
 
 export type TransitFileWriter = TransitFileStore;
@@ -409,7 +424,7 @@ export type CredentialValidationResult = {
    * users and agents so they can see which account an action will use.
    */
   profile?: CredentialProfileInput;
-  /** Provider-native scopes granted to this credential, when known. */
+  /** Provider-reported scopes for display only. Upstream APIs enforce credential permissions. */
   grantedScopes?: string[];
   /**
    * Provider-specific non-secret metadata kept for executors.
@@ -434,7 +449,7 @@ export type CredentialProfile = {
   accountId: string;
   /** Human-readable label for local users and agents. */
   displayName: string;
-  /** Provider-native scopes granted to this credential, when known. */
+  /** Provider-reported scopes for display only. Upstream APIs enforce credential permissions. */
   grantedScopes: string[];
 };
 
@@ -446,7 +461,7 @@ export type CredentialProfileInput = {
   accountId?: string;
   /** Human-readable label for local users and agents. */
   displayName?: string;
-  /** Provider-native scopes granted to this credential, when known. */
+  /** Provider-reported scopes for display only. Upstream APIs enforce credential permissions. */
   grantedScopes?: string[];
 };
 

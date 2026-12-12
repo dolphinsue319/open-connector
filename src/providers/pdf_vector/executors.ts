@@ -1,10 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   providerInputError,
   ProviderRequestError,
   providerUserAgent,
@@ -57,7 +57,6 @@ export const credentialValidators: CredentialValidators = {
       throw new ProviderRequestError(502, "PDF Vector credential validation response did not include a server version");
     return {
       profile: { accountId: "pdf-vector-api-key", displayName: "PDF Vector API Key" },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl: pdfVectorApiBaseUrl,
         validationEndpoint: "/rpc/authenticate/validateCredential",
@@ -99,8 +98,8 @@ async function requestJson(input: {
     const response = await input.context.fetcher(input.url, {
       method: "POST",
       headers: {
-        accept: "application/json",
-        authorization: `Bearer ${input.context.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Bearer ${input.context.apiKey}`,
         "content-type": "application/json",
         "user-agent": providerUserAgent,
         "x-pdfvector-source": "oomol-connector",

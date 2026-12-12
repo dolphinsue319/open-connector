@@ -6,20 +6,20 @@ import type {
   ProviderProxyExecutor,
   ResolvedCredential,
 } from "../../core/types.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
 import type { TwitterActionContext } from "./runtime.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
 import {
-  createProviderFetch,
   createProviderProxyUrl,
-  defineProviderExecutors,
   normalizeProviderProxyHeaders,
-  ProviderRequestError,
-  providerUserAgent,
   readProviderProxyErrorMessage,
   readProviderProxyResponse,
   toProviderProxyError,
-} from "../provider-runtime.ts";
+} from "../provider-proxy.ts";
+import { createProviderFetch, ProviderRequestError, providerUserAgent } from "../provider-runtime.ts";
+import { revokeAccessToken } from "./revocation.ts";
 import { fetchTwitterCurrentAccount, twitterActionHandlers, twitterApiBaseUrl } from "./runtime.ts";
 
 const service = "twitter";
@@ -109,7 +109,6 @@ export const credentialValidators: CredentialValidators = {
           accountId: "twitter:app_bearer_token",
           displayName: "X App Bearer Token",
         },
-        grantedScopes: [],
         metadata: {
           credentialMode: "app_bearer_token",
         },
@@ -137,3 +136,5 @@ function readTwitterProxyToken(credential: ResolvedCredential | undefined): stri
 function readOAuthAppBearerToken(credential: Extract<ResolvedCredential, { authType: "oauth2" }>): string | undefined {
   return optionalString(optionalRecord(credential.metadata.oauthClientSecretExtra)?.appBearerToken);
 }
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

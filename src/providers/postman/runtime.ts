@@ -28,7 +28,6 @@ export interface PostmanCredentialValidationResult {
     accountId: string;
     displayName: string;
   };
-  grantedScopes: string[];
   metadata: Record<string, unknown>;
 }
 
@@ -64,7 +63,6 @@ export async function validatePostmanCredential(
       accountId: id,
       displayName: fullName ?? username ?? email ?? id,
     },
-    grantedScopes: [],
     metadata: compactObject({
       validationEndpoint: "/me",
       userId: id,
@@ -1128,7 +1126,7 @@ async function requestPostmanResponse(
     response = await fetcher(url.toString(), {
       method: input.method,
       headers: {
-        accept: input.headers?.accept ?? postmanDefaultAccept,
+        "accept": input.headers?.accept ?? postmanDefaultAccept,
         "user-agent": providerUserAgent,
         "x-api-key": input.apiKey,
         ...(input.body === undefined ? {} : { "content-type": "application/json" }),

@@ -6,12 +6,10 @@ import type {
 } from "../../core/types.ts";
 
 import { isPrivateNetworkAccessAllowed } from "../../core/request.ts";
-import {
-  createProviderFetch,
-  defineProviderExecutors,
-  defineProviderProxy,
-  requireApiKeyCredential,
-} from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { createProviderFetch } from "../provider-runtime.ts";
 import { invoiceNinjaActionHandlers, normalizeInvoiceNinjaUrls, validateInvoiceNinjaCredential } from "./runtime.ts";
 
 interface InvoiceNinjaContext {
@@ -59,10 +57,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   },
   auth: { type: "api_key_header", name: "X-API-TOKEN" },
   allowPrivateNetwork: isPrivateNetworkAccessAllowed,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-    if (!headers.has("x-requested-with")) headers.set("x-requested-with", "XMLHttpRequest");
-  },
+  defaultHeaders: { "accept": "application/json", "x-requested-with": "XMLHttpRequest" },
 });
 
 export const credentialValidators: CredentialValidators = {

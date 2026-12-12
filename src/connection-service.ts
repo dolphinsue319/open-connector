@@ -1,5 +1,14 @@
 import type { CatalogStore, RuntimeProviderDefinition } from "./catalog-store.ts";
+import type {
+  IConnectionStore,
+  StoredConnection,
+  StoredLocalConnection,
+  StoredSaasConnection,
+  SaasConnectionReference,
+} from "./connection-store.ts";
+import type { ConnectionGrantTarget } from "./core/action-policy.ts";
 import type { ProviderHttpDispatchOptions } from "./core/provider-http-dispatch.ts";
+import type { ScopeFilter } from "./core/scope.ts";
 import type {
   ApiKeyAuthDefinition,
   AuthType,
@@ -16,8 +25,12 @@ import type { MarketplacePricing, MarketplaceService } from "./marketplace/marke
 import type { IOAuthCredentialRefresher, OAuthRevocationOutcome } from "./oauth/oauth-credential-refresh-service.ts";
 import type { IProviderLoader } from "./providers/provider-loader.ts";
 
+import { ConnectionError } from "./connection-error.ts";
+import { optionalString } from "./core/cast.ts";
 import { normalizeCredentialValues } from "./core/credential-fields.ts";
 import { apiKeyCredentialFields } from "./core/provider-setup.ts";
+import { CredentialResolver, isOAuthCredentialExpired } from "./credential-resolver.ts";
+import { readOAuthScopes } from "./oauth/oauth-scopes.ts";
 import {
   providerFetch,
   ProviderDispatchRequestError,
@@ -36,11 +49,16 @@ export interface ConnectionSummary {
   connectionName: string;
   authType: AuthType | "marketplace";
   configured: boolean;
+  /** Known credential state; token expiry alone does not require new consent when refresh is available. */
+  status?: "active" | "reauth_required";
   virtual: boolean;
   default: boolean;
   profile: CredentialProfile;
+  /** Opaque isolation scope the connection was stored with; absent for an unscoped connection. */
+  scope?: string;
   /** Completed OAuth consent state; absent for legacy and non-OAuth connections. */
   oauthAuthorizationId?: string;
+  notion?: { duplicatedTemplateId: string };
   marketplace?: { id: string; pricing: MarketplacePricing };
   saas?: StoredSaasConnection["reference"];
 }
@@ -57,6 +75,8 @@ export interface ConnectWithCredentialInput {
   signal?: AbortSignal;
   expectedConnection?: StoredConnection;
   comment?: string | null;
+  /** Stores the connection in this isolation scope. Reusing a name that belongs to another scope is rejected. */
+  scope?: string;
 }
 
 export interface ConnectWithoutAuthInput {
@@ -71,49 +91,21 @@ export interface ConnectionServiceOptions {
   store: IConnectionStore;
   logger?: RuntimeLogger;
   marketplace?: MarketplaceService;
-}
-
-export interface SaasConnectionReference {
-  managedProjectId: string;
-  providerConfigId: string;
-  externalUserId: string;
-  connectedAccountId: string;
-  localRequestId: string;
-}
-
-export interface StoredSaasConnection {
-  source: "saas";
-  credential?: never;
-  id: string;
-  revision: string;
-  service: string;
-  connectionName: string;
-  reference: SaasConnectionReference;
-  profile: CredentialProfile;
-  status: "active" | "reauth_required";
-  comment: string | null;
-}
-
-export type StoredConnection = StoredLocalConnection | StoredSaasConnection;
-
-export interface StoredLocalConnection {
-  source?: "local";
-  id: string;
-  revision: string;
-  service: string;
-  connectionName: string;
-  credential: ResolvedCredential;
+  /** Runs after local credentials have been saved. */
+  onConnected?: (summary: ConnectionSummary, credential: ResolvedCredential) => Promise<void>;
 }
 
 export interface DisconnectOptions {
   /**
-   * `true` also revokes the OAuth grant at the provider once the credential is
+   * `true` also requests OAuth token revocation at the provider once the credential is
    * deleted here, and the answer's `revoked` says how that went. Omitted or
    * `false` (the default) deletes the credential alone and answers `skipped` —
    * the right call when another connection of the same account shares the
    * grant at the provider, where revoking would end the one that stays.
    */
   revoke?: boolean;
+  /** Only disconnect a connection of this scope: a row of another scope is never read, revoked or deleted. */
+  within?: ScopeFilter;
 }
 
 export interface DisconnectedConnectionSummary {
@@ -124,34 +116,23 @@ export interface DisconnectedConnectionSummary {
   revoked: OAuthRevocationOutcome;
 }
 
-export type ExecutionConnection = LocalExecutionConnection | MarketplaceExecutionConnection | SaasExecutionConnection;
+export type ResolvedConnection = LocalResolvedConnection | MarketplaceResolvedConnection | SaasResolvedConnection;
 
-interface LocalExecutionConnection {
-  kind: "local";
+interface LocalResolvedConnection {
+  source: "local";
   summary?: ConnectionSummary;
-  getCredential(service: string): Promise<ResolvedCredential | undefined>;
+  credential?: ResolvedCredential;
 }
 
-interface MarketplaceExecutionConnection {
-  kind: "marketplace";
+interface MarketplaceResolvedConnection {
+  source: "marketplace";
   summary: ConnectionSummary;
 }
 
-interface SaasExecutionConnection {
-  kind: "saas";
+interface SaasResolvedConnection {
+  source: "saas";
   summary: ManagedConnectionSummary;
   reference: SaasConnectionReference;
-}
-
-/**
- * Storage contract for local provider connections.
- */
-export interface IConnectionStore {
-  get(service: string, connectionName: string): Promise<StoredConnection | undefined>;
-  set(service: string, connectionName: string, credential: ResolvedCredential): Promise<StoredLocalConnection>;
-  updateCredential(input: StoredLocalConnection, refresh?: boolean): Promise<boolean>;
-  delete(service: string, connectionName: string): Promise<void>;
-  list(): Promise<StoredConnection[]>;
 }
 
 interface ApiKeyCredentialValidationInput {
@@ -185,12 +166,13 @@ type OAuthCredential = Extract<ResolvedCredential, { authType: "oauth2" }>;
 export class ConnectionService {
   private readonly providerHttpDispatch?: ProviderHttpDispatchOptions;
   private readonly catalog: CatalogStore;
-  private readonly oauthCredentialRefreshes = new Map<string, Promise<OAuthCredential>>();
+  private readonly credentials: CredentialResolver;
   private readonly oauthCredentials?: IOAuthCredentialRefresher;
   private readonly providerLoader: IProviderLoader;
   private readonly store: IConnectionStore;
   private readonly logger?: RuntimeLogger;
   private readonly marketplace?: MarketplaceService;
+  private readonly onConnected?: ConnectionServiceOptions["onConnected"];
 
   constructor(input: ConnectionServiceOptions) {
     this.providerHttpDispatch = input.providerHttpDispatch;
@@ -198,29 +180,36 @@ export class ConnectionService {
     this.oauthCredentials = input.oauthCredentials;
     this.providerLoader = input.providerLoader;
     this.store = input.store;
+    this.credentials = new CredentialResolver(input);
     this.logger = input.logger;
     this.marketplace = input.marketplace;
+    this.onConnected = input.onConnected;
   }
 
-  async listConnections(): Promise<ConnectionSummary[]> {
-    const configured = await this.store.list();
+  /** `within` limits every lookup to one scope; omit it only for operator views. */
+  async listConnections(services?: ReadonlySet<string>, within?: ScopeFilter): Promise<ConnectionSummary[]> {
+    const configured = await this.store.list(within);
     const configuredByService = new Map<string, StoredConnection[]>();
     for (const connection of configured) {
+      if (services && !services.has(connection.service)) continue;
       const serviceConnections = configuredByService.get(connection.service) ?? [];
       serviceConnections.push(connection);
       configuredByService.set(connection.service, serviceConnections);
     }
 
-    const preferences = await this.loadProviderPreferences();
+    const preferences = within?.scope === undefined ? await this.loadProviderPreferences() : new Map<string, boolean>();
     return this.catalog.providers.flatMap((provider) =>
-      this.summarizeProviderConnections(provider, configuredByService.get(provider.service) ?? [], preferences),
+      !services || services.has(provider.service)
+        ? this.summarizeProviderConnections(provider, configuredByService.get(provider.service) ?? [], preferences)
+        : [],
     );
   }
 
-  async listConnectionsByService(service: string): Promise<ConnectionSummary[]> {
+  async listConnectionsByService(service: string, within?: ScopeFilter): Promise<ConnectionSummary[]> {
     const provider = this.getProvider(service);
-    const connections = (await this.store.list()).filter((connection) => connection.service === service);
-    return this.summarizeProviderConnections(provider, connections, await this.loadProviderPreferences());
+    const connections = (await this.store.list(within)).filter((connection) => connection.service === service);
+    const preferences = within?.scope === undefined ? await this.loadProviderPreferences() : new Map<string, boolean>();
+    return this.summarizeProviderConnections(provider, connections, preferences);
   }
 
   /**
@@ -242,6 +231,7 @@ export class ConnectionService {
               connection.id,
               connection.connectionName,
               connection.credential,
+              connection.scope,
             ),
       );
       const marketplace = this.createMarketplaceConnectionSummary(provider, preferences);
@@ -264,16 +254,18 @@ export class ConnectionService {
     );
   }
 
-  async listAuthenticatedServices(services: string[]): Promise<string[]> {
-    const configured = await this.store.list();
+  async listAuthenticatedServices(services: string[], within?: ScopeFilter): Promise<string[]> {
+    const configured = await this.store.list(within);
     const authenticated = new Set(
       configured
         .filter((connection) => connection.source === "saas" || connection.credential.authType !== "no_auth")
         .map((connection) => connection.service),
     );
-    const preferences = await this.loadProviderPreferences();
-    for (const service of this.marketplace?.getSnapshot()?.actionsByService.keys() ?? []) {
-      if (preferences.get(service) === true) authenticated.add(service);
+    if (within?.scope === undefined) {
+      const preferences = await this.loadProviderPreferences();
+      for (const service of this.marketplace?.getSnapshot()?.actionsByService.keys() ?? []) {
+        if (preferences.get(service) === true) authenticated.add(service);
+      }
     }
     return services.filter((service) => authenticated.has(service));
   }
@@ -282,13 +274,15 @@ export class ConnectionService {
     service: string,
     connectionName?: string,
     connectionId?: string,
+    within?: ScopeFilter,
   ): Promise<ConnectionSummary | undefined> {
     const provider = this.getProvider(service);
-    const stored = await this.selectStoredConnection(service, connectionName, connectionId);
+    const stored = await this.selectStoredConnection(service, connectionName, connectionId, within);
     const name = stored?.connectionName ?? normalizeConnectionName(connectionName);
-    const marketplace = connectionId
-      ? undefined
-      : await this.resolveMarketplaceSummary(provider, connectionName, Boolean(stored));
+    const marketplace =
+      connectionId || within?.scope !== undefined
+        ? undefined
+        : await this.resolveMarketplaceSummary(provider, connectionName, Boolean(stored));
     if (marketplace) return marketplace;
     if (!stored && connectionName && !this.supportsAuth(provider, "no_auth")) {
       throw new ConnectionError("connection_not_found", `${service} connection not found: ${name}.`);
@@ -296,45 +290,44 @@ export class ConnectionService {
 
     if (stored?.source === "saas") return this.createManagedConnectionSummary(stored);
     return stored
-      ? this.createConfiguredConnectionSummary(provider, stored.id, name, stored.credential)
+      ? this.createConfiguredConnectionSummary(provider, stored.id, name, stored.credential, stored.scope)
       : this.supportsAuth(provider, "no_auth")
         ? this.createNoAuthConnectionSummary(provider, name)
         : undefined;
   }
 
-  async resolveForExecution(
+  async resolveConnection(
     service: string,
     connectionName?: string,
     connectionId?: string,
-  ): Promise<ExecutionConnection> {
+    within?: ScopeFilter,
+  ): Promise<ResolvedConnection> {
     const provider = this.getProvider(service);
-    const stored = await this.selectStoredConnection(service, connectionName, connectionId);
+    const stored = await this.selectStoredConnection(service, connectionName, connectionId, within);
     const name = stored?.connectionName ?? normalizeConnectionName(connectionName);
-    const marketplace = connectionId
-      ? undefined
-      : await this.resolveMarketplaceSummary(provider, connectionName, Boolean(stored));
-    if (marketplace) return { kind: "marketplace", summary: marketplace };
+    const marketplace =
+      connectionId || within?.scope !== undefined
+        ? undefined
+        : await this.resolveMarketplaceSummary(provider, connectionName, Boolean(stored));
+    if (marketplace) return { source: "marketplace", summary: marketplace };
     if (!stored && connectionName && !this.supportsAuth(provider, "no_auth")) {
       throw new ConnectionError("connection_not_found", `${service} connection not found: ${name}.`);
     }
 
     if (stored?.source === "saas")
-      return { kind: "saas", summary: this.createManagedConnectionSummary(stored), reference: stored.reference };
-    let credential: ResolvedCredential | undefined = stored?.credential;
-    if (stored?.credential.authType === "oauth2") {
-      credential = await this.resolveOAuthCredential(stored, stored.credential);
-    }
+      return { source: "saas", summary: this.createManagedConnectionSummary(stored), reference: stored.reference };
+    let credential = stored ? await this.credentials.resolve(stored) : undefined;
     credential ??= this.supportsAuth(provider, "no_auth") ? { authType: "no_auth" } : undefined;
     const summary = stored
-      ? this.createConfiguredConnectionSummary(provider, stored.id, name, credential!)
+      ? this.createConfiguredConnectionSummary(provider, stored.id, name, credential!, stored.scope)
       : credential
         ? this.createNoAuthConnectionSummary(provider, name)
         : undefined;
 
     return {
-      kind: "local",
+      source: "local",
       summary,
-      getCredential: async (requestedService) => (requestedService === service ? credential : undefined),
+      credential,
     };
   }
 
@@ -345,9 +338,7 @@ export class ConnectionService {
     if (stored?.source === "saas")
       throw new ConnectionError("unsupported_auth_type", "SaaS credentials are not available locally.");
     if (stored) {
-      return stored.credential.authType === "oauth2"
-        ? await this.resolveOAuthCredential(stored, stored.credential)
-        : stored.credential;
+      return this.credentials.resolve(stored);
     }
 
     if (connectionName && !this.supportsAuth(provider, "no_auth")) {
@@ -428,6 +419,7 @@ export class ConnectionService {
     const values = normalizeCredentialValues({
       fields: auth.fields,
       values: input.values ?? {},
+      preserveSecrets: true,
       createError: (message) => new ConnectionError("invalid_input", message),
     });
     const credential: ResolvedCredential = {
@@ -449,16 +441,45 @@ export class ConnectionService {
     credential: Extract<ResolvedCredential, { authType: "oauth2" }>,
     connectionNameInput?: string,
     signal?: AbortSignal,
+    retirementGeneration?: string,
+    scope?: string,
   ): Promise<ConnectionSummary> {
-    const storedCredential = await this.prepareOAuthCredential(service, credential, signal);
     const connectionName = normalizeConnectionName(connectionNameInput);
-    const stored = await this.store.set(service, connectionName, storedCredential);
+    const generation = retirementGeneration ?? (await this.store.getRetirementGeneration(service, connectionName));
+    const storedCredential = await this.prepareOAuthCredential(service, credential, signal);
+    const stored = await this.store.setIfCurrentGeneration(
+      service,
+      connectionName,
+      storedCredential,
+      generation,
+      scope,
+    );
+    if (!stored)
+      throw new ConnectionError("connection_retired", "The connection was disconnected during authorization.");
+    await this.connectionSaved(stored.id);
     return this.createStoredConnectionSummary(
       this.getAvailableProvider(service),
       stored.id,
       connectionName,
       storedCredential,
+      scope,
     );
+  }
+
+  /** The facts a runtime grant is checked against, for callers that only hold a connection id. */
+  async getConnectionGrantTarget(id: string): Promise<ConnectionGrantTarget> {
+    const stored = await this.store.getById(id);
+    return stored && stored.source !== "saas" && stored.scope !== undefined ? { id, scope: stored.scope } : { id };
+  }
+
+  /** The scope a connection was stored with, for operator paths that replace a connection by name. */
+  async getStoredScope(service: string, connectionName?: string): Promise<string | undefined> {
+    return (await this.store.get(service, normalizeConnectionName(connectionName)))?.scope;
+  }
+
+  /** Capture the durable disconnect fence before sending the user to the provider. */
+  async getRetirementGeneration(service: string, connectionName?: string): Promise<string> {
+    return this.store.getRetirementGeneration(service, normalizeConnectionName(connectionName));
   }
 
   async prepareOAuthCredential(
@@ -483,9 +504,10 @@ export class ConnectionService {
     service: string,
     name: string | undefined,
     id: string | undefined,
+    within: ScopeFilter | undefined,
   ): Promise<StoredConnection | undefined> {
-    if (!id) return this.store.get(service, normalizeConnectionName(name));
-    const connection = await this.getStoredConnection(id);
+    if (!id) return this.store.get(service, normalizeConnectionName(name), within);
+    const connection = await this.getStoredConnection(id, within);
     if (
       connection.service !== service ||
       (name !== undefined && connection.connectionName !== normalizeConnectionName(name))
@@ -497,18 +519,23 @@ export class ConnectionService {
     return connection;
   }
 
-  async getStoredConnection(id: string): Promise<StoredConnection> {
-    const connection = (await this.store.list()).find((item) => item.id === id);
+  async getStoredConnection(id: string, within?: ScopeFilter): Promise<StoredConnection> {
+    const connection = await this.store.getById(id, within);
     if (!connection) throw new ConnectionError("connection_not_found", "Connection not found.");
     return connection;
   }
 
-  async listManagedConnections(): Promise<ManagedConnectionSummary[]> {
-    return (await this.store.list()).map((stored) => this.createManagedConnectionSummary(stored));
+  /** The stored connections of a scope, including ones whose provider has left the catalog. */
+  async listStoredConnections(within: ScopeFilter): Promise<StoredConnection[]> {
+    return this.store.list(within);
   }
 
-  async getManagedConnection(id: string): Promise<ManagedConnectionSummary> {
-    return this.createManagedConnectionSummary(await this.getStoredConnection(id));
+  async listManagedConnections(within?: ScopeFilter): Promise<ManagedConnectionSummary[]> {
+    return (await this.store.list(within)).map((stored) => this.createManagedConnectionSummary(stored));
+  }
+
+  async getManagedConnection(id: string, within?: ScopeFilter): Promise<ManagedConnectionSummary> {
+    return this.createManagedConnectionSummary(await this.getStoredConnection(id, within));
   }
 
   private createManagedConnectionSummary(stored: StoredConnection): ManagedConnectionSummary {
@@ -528,15 +555,13 @@ export class ConnectionService {
       };
     const credential = stored.credential;
     return {
-      status:
-        credential.authType === "oauth2" && !credential.refreshToken && isOAuthCredentialExpired(credential)
-          ? "reauth_required"
-          : "active",
+      status: "active",
       ...this.createConfiguredConnectionSummary(
         this.getProvider(stored.service),
         stored.id,
         stored.connectionName,
         credential,
+        stored.scope,
       ),
       comment:
         credential.authType !== "no_auth" && typeof credential.metadata.connectionComment === "string"
@@ -546,7 +571,7 @@ export class ConnectionService {
   }
 
   private async saveCredential(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     credential: Exclude<ResolvedCredential, { authType: "no_auth" }>,
     input: ConnectWithCredentialInput,
   ): Promise<ConnectionSummary> {
@@ -562,10 +587,27 @@ export class ConnectionService {
       credential.metadata.connectionComment = input.comment === undefined ? previousComment : input.comment;
     }
     this.assertNotCancelled(input.signal);
+    const connectionName = normalizeConnectionName(input.connectionName);
     const stored = expected
       ? await this.replaceCredential(expected, credential)
-      : await this.store.set(provider.service, normalizeConnectionName(input.connectionName), credential);
-    return this.createStoredConnectionSummary(provider, stored.id, stored.connectionName, credential);
+      : await this.store.set(provider.service, connectionName, credential, input.scope);
+    await this.connectionSaved(stored.id);
+    return this.createStoredConnectionSummary(provider, stored.id, stored.connectionName, credential, stored.scope);
+  }
+
+  /** Notify integrations only after a local connection has been durably saved. */
+  async connectionSaved(connectionId: string): Promise<void> {
+    if (!this.onConnected) return;
+    const stored = await this.getStoredConnection(connectionId);
+    if (stored.source === "saas" || stored.credential.authType === "no_auth") return;
+    const summary = this.createStoredConnectionSummary(
+      this.getProvider(stored.service),
+      stored.id,
+      stored.connectionName,
+      stored.credential,
+      stored.scope,
+    );
+    await this.onConnected(summary, stored.credential);
   }
 
   private async replaceCredential(
@@ -588,28 +630,56 @@ export class ConnectionService {
     // refuses (a row bound to active Trigger subscriptions) then ends nothing at the provider,
     // where revoking first would leave a dead grant behind a row that stays.
     let stored: StoredConnection | undefined;
-    let readFailed = false;
-    if (options.revoke === true) {
+    if (options.revoke === true || options.within) {
       try {
-        stored = await this.store.get(service, connectionName);
+        stored = await this.store.get(service, connectionName, options.within);
       } catch (error) {
-        readFailed = true;
         this.logger?.warn({ service, connectionName, error: describeError(error) }, "oauth token revocation skipped");
+        throw error;
       }
+      if (!stored && options.within)
+        throw new ConnectionError("app_not_found", `${service} connection ${connectionName} was not found.`);
     }
-    await this.store.delete(service, connectionName);
-    const revoked =
-      options.revoke !== true
-        ? "skipped"
-        : readFailed
-          ? "failed"
-          : await this.revokeDeletedCredential(service, connectionName, stored);
-    const provider = this.catalog.providers.find((provider) => provider.service === service);
-    if (provider && this.supportsAuth(provider, "no_auth")) {
-      return { ...(await this.connectWithoutAuth(service, { connectionName })), revoked };
-    }
+    return this.credentials.withDisconnect(stored?.id, async () => {
+      if (stored && stored.source !== "saas" && stored.credential.authType === "oauth2") {
+        const credential = stored.credential;
+        const refresh = this.credentials.getPendingRefresh(stored);
+        if (refresh) {
+          // A failed early refresh can leave the original access token usable for revocation.
+          const refreshed = await refresh.catch(() => credential);
+          const current = await this.store.get(service, connectionName, options.within);
+          if (
+            current?.source === "saas" ||
+            current?.id !== stored.id ||
+            current.credential.authType !== "oauth2" ||
+            current.credential.accessToken !== refreshed.accessToken ||
+            current.credential.refreshToken !== refreshed.refreshToken ||
+            current.credential.metadata.oauthAuthorizationId !== refreshed.metadata.oauthAuthorizationId
+          ) {
+            throw new ConnectionError("connection_changed", "The connection changed before it could be disconnected.");
+          }
+          stored = current;
+        }
+      }
+      await this.store.delete(service, connectionName, stored);
+      const revoked =
+        options.revoke !== true ? "skipped" : await this.revokeDeletedCredential(service, connectionName, stored);
+      const provider = this.catalog.providers.find((provider) => provider.service === service);
+      if (provider && this.supportsAuth(provider, "no_auth")) {
+        return { ...(await this.connectWithoutAuth(service, { connectionName })), revoked };
+      }
 
-    return { service, connectionName, configured: false, revoked };
+      return { service, connectionName, configured: false, revoked };
+    });
+  }
+
+  /** End a grant that was issued but never stored, such as one whose scope was deleted during authorization. */
+  async revokeUnstoredCredential(service: string, credential: OAuthCredential): Promise<void> {
+    try {
+      await this.oauthCredentials?.revoke?.(service, credential);
+    } catch (error) {
+      this.logger?.warn({ service, error: describeError(error) }, "oauth token revocation failed");
+    }
   }
 
   /**
@@ -649,27 +719,30 @@ export class ConnectionService {
   }
 
   private createConfiguredConnectionSummary(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     id: string,
     connectionName: string,
     credential: ResolvedCredential,
+    scope?: string,
   ): ConnectionSummary {
     if (credential.authType === "no_auth") {
       return {
         ...this.createNoAuthConnectionSummary(provider, connectionName),
         id,
         virtual: false,
+        ...(scope === undefined ? {} : { scope }),
       };
     }
 
-    return this.createStoredConnectionSummary(provider, id, connectionName, credential);
+    return this.createStoredConnectionSummary(provider, id, connectionName, credential, scope);
   }
 
   private createStoredConnectionSummary(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     id: string,
     connectionName: string,
     credential: Exclude<ResolvedCredential, { authType: "no_auth" }>,
+    scope?: string,
   ): ConnectionSummary {
     const summary: ConnectionSummary = {
       id,
@@ -677,18 +750,32 @@ export class ConnectionService {
       connectionName,
       authType: credential.authType,
       configured: true,
+      status:
+        credential.authType === "oauth2" &&
+        (credential.metadata.oauthReauthRequired === true ||
+          (!credential.refreshToken && isOAuthCredentialExpired(credential)))
+          ? "reauth_required"
+          : "active",
       virtual: false,
       default: connectionName === defaultConnectionName,
       profile: credential.profile,
+      ...(scope === undefined ? {} : { scope }),
     };
-    // Credential metadata also contains client secrets. Expose only this runtime-owned string.
+    // Credential metadata also contains client secrets. Expose only explicitly allowed fields.
     if (credential.authType === "oauth2" && typeof credential.metadata.oauthAuthorizationId === "string") {
       summary.oauthAuthorizationId = credential.metadata.oauthAuthorizationId;
+    }
+    if (provider.service === "notion" && credential.authType === "oauth2") {
+      const duplicatedTemplateId = optionalString(credential.metadata.duplicated_template_id);
+      if (duplicatedTemplateId) summary.notion = { duplicatedTemplateId };
     }
     return summary;
   }
 
-  private createNoAuthConnectionSummary(provider: ProviderDefinition, connectionName: string): ConnectionSummary {
+  private createNoAuthConnectionSummary(
+    provider: Omit<ProviderDefinition, "actions">,
+    connectionName: string,
+  ): ConnectionSummary {
     return {
       id: `${provider.service}:${connectionName}`,
       service: provider.service,
@@ -715,7 +802,7 @@ export class ConnectionService {
   }
 
   private createMarketplaceConnectionSummary(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     preferences: ReadonlyMap<string, boolean>,
     isDefault = false,
   ): ConnectionSummary | undefined {
@@ -762,11 +849,11 @@ export class ConnectionService {
     return provider;
   }
 
-  private supportsAuth(provider: ProviderDefinition, authType: AuthType): boolean {
+  private supportsAuth(provider: Omit<ProviderDefinition, "actions">, authType: AuthType): boolean {
     return provider.authTypes.includes(authType);
   }
 
-  private getApiKeyDefinition(provider: ProviderDefinition): ApiKeyAuthDefinition {
+  private getApiKeyDefinition(provider: Omit<ProviderDefinition, "actions">): ApiKeyAuthDefinition {
     const auth = provider.auth.find((auth) => auth.type === "api_key");
     if (!auth || auth.type !== "api_key") {
       throw new ConnectionError("unsupported_auth_type", `${provider.service} does not support api_key.`);
@@ -775,7 +862,7 @@ export class ConnectionService {
     return auth;
   }
 
-  private getCustomCredentialDefinition(provider: ProviderDefinition): CustomCredentialAuthDefinition {
+  private getCustomCredentialDefinition(provider: Omit<ProviderDefinition, "actions">): CustomCredentialAuthDefinition {
     const auth = provider.auth.find((auth) => auth.type === "custom_credential");
     if (!auth || auth.type !== "custom_credential") {
       throw new ConnectionError("unsupported_auth_type", `${provider.service} does not support custom_credential.`);
@@ -834,76 +921,6 @@ export class ConnectionService {
     };
   }
 
-  private async resolveOAuthCredential(
-    connection: StoredConnection,
-    credential: OAuthCredential,
-  ): Promise<OAuthCredential> {
-    const service = connection.service;
-    if (!isOAuthCredentialExpired(credential)) {
-      return credential;
-    }
-
-    if (!credential.refreshToken) {
-      throw new ConnectionError(
-        "oauth_token_expired",
-        `${service} OAuth access token expired and no refresh token is available. Reconnect ${service}.`,
-      );
-    }
-
-    if (!this.oauthCredentials) {
-      throw new ConnectionError(
-        "oauth_refresh_unavailable",
-        `${service} OAuth access token expired and this runtime cannot refresh it.`,
-      );
-    }
-
-    const refreshKey = `${connection.id}:${connection.revision}`;
-    const currentRefresh = this.oauthCredentialRefreshes.get(refreshKey);
-    if (currentRefresh) {
-      return currentRefresh;
-    }
-
-    const refresh = this.refreshOAuthCredential(connection, credential, this.oauthCredentials);
-    this.oauthCredentialRefreshes.set(refreshKey, refresh);
-    try {
-      return await refresh;
-    } finally {
-      if (this.oauthCredentialRefreshes.get(refreshKey) === refresh) {
-        this.oauthCredentialRefreshes.delete(refreshKey);
-      }
-    }
-  }
-
-  private async refreshOAuthCredential(
-    connection: StoredConnection,
-    credential: OAuthCredential,
-    refresher: IOAuthCredentialRefresher,
-  ): Promise<OAuthCredential> {
-    const { id, revision, service, connectionName } = connection;
-    const nextCredential = await withProviderHttpDispatchResult(
-      { operation: "oauth", service, connectionId: id, connectionName },
-      () => refresher.refresh(service, credential),
-      this.providerHttpDispatch,
-    );
-    const updated = await this.store.updateCredential(
-      {
-        id,
-        revision,
-        service,
-        connectionName,
-        credential: nextCredential,
-      },
-      true,
-    );
-    if (!updated) {
-      throw new ConnectionError(
-        "connection_not_found",
-        `${service} connection changed while its OAuth credential was refreshing. Retry the action.`,
-      );
-    }
-    return nextCredential;
-  }
-
   private async runCredentialValidator(
     service: string,
     validate: CredentialValidatorCall,
@@ -938,7 +955,7 @@ export class ConnectionService {
   }
 
   private buildCredentialRuntimeData(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     authType: Exclude<AuthType, "no_auth">,
     credentialFields: CredentialDefinition[],
     credentialValues: Record<string, string>,
@@ -958,7 +975,7 @@ export class ConnectionService {
   }
 
   private mergeCredentialRuntimeData(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     authType: Exclude<AuthType, "no_auth">,
     credential: Extract<ResolvedCredential, { authType: "oauth2" }>,
     validation: CredentialValidationResult,
@@ -984,7 +1001,7 @@ export class ConnectionService {
   }
 
   private createCredentialProfile(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     authType: Exclude<AuthType, "no_auth">,
     credentialFields: CredentialDefinition[],
     credentialValues: Record<string, string>,
@@ -1007,8 +1024,8 @@ export class ConnectionService {
     const grantedScopes =
       validation.profile?.grantedScopes ??
       validation.grantedScopes ??
-      parseScopeString(readLegacyString(validation.metadata, "scope")) ??
-      parseScopeString(readLegacyString(previous?.metadata, "scope")) ??
+      readOAuthScopes(validation.metadata?.scope) ??
+      readOAuthScopes(previous?.metadata.scope) ??
       previous?.profile.grantedScopes;
 
     return {
@@ -1018,7 +1035,7 @@ export class ConnectionService {
     };
   }
 
-  private createNoAuthProfile(provider: ProviderDefinition): CredentialProfile {
+  private createNoAuthProfile(provider: Omit<ProviderDefinition, "actions">): CredentialProfile {
     return {
       accountId: `${provider.service}:public`,
       displayName: `${provider.displayName} Public`,
@@ -1027,7 +1044,7 @@ export class ConnectionService {
   }
 
   private createDefaultAccountId(
-    provider: ProviderDefinition,
+    provider: Omit<ProviderDefinition, "actions">,
     authType: Exclude<AuthType, "no_auth">,
     credentialFields: CredentialDefinition[],
     credentialValues: Record<string, string>,
@@ -1041,18 +1058,12 @@ export class ConnectionService {
       : `${provider.service}:${authType}`;
   }
 
-  private createDefaultDisplayName(provider: ProviderDefinition, authType: Exclude<AuthType, "no_auth">): string {
+  private createDefaultDisplayName(
+    provider: Omit<ProviderDefinition, "actions">,
+    authType: Exclude<AuthType, "no_auth">,
+  ): string {
     return `${provider.displayName} ${authType === "api_key" ? "API Key" : "Credential"}`;
   }
-}
-
-function isOAuthCredentialExpired(credential: Extract<ResolvedCredential, { authType: "oauth2" }>): boolean {
-  if (!credential.expiresAt) {
-    return false;
-  }
-
-  const expiresAt = Date.parse(credential.expiresAt);
-  return Number.isFinite(expiresAt) && expiresAt <= Date.now() + 60_000;
 }
 
 export function normalizeConnectionName(value: string | undefined): string {
@@ -1071,25 +1082,9 @@ function normalizeGrantedScopes(value: string[] | undefined): string[] {
   return [...new Set((value ?? []).map((scope) => scope.trim()).filter(Boolean))];
 }
 
-function parseScopeString(value: string | undefined): string[] | undefined {
-  return value ? value.split(/[,\s]+/) : undefined;
-}
-
 function readLegacyString(metadata: Record<string, unknown> | undefined, key: string): string | undefined {
   const value = metadata?.[key];
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-/**
- * Error with a stable code suitable for HTTP responses.
- */
-export class ConnectionError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
 }
 
 function describeError(error: unknown): string {

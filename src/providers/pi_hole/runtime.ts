@@ -1,5 +1,6 @@
 import type { CredentialValidationResult, TransitFileStore } from "../../core/types.ts";
-import type { ProviderActionHandlerSubset, ProviderFetch } from "../provider-runtime.ts";
+import type { ProviderActionHandlerSubset } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import {
   optionalBoolean,
@@ -15,6 +16,7 @@ import {
   stringArray,
 } from "../../core/cast.ts";
 import { assertPublicHttpUrl, isPrivateNetworkAccessAllowed, readBoundedResponseBytes } from "../../core/request.ts";
+import { readTransitFileInput } from "../provider-files.ts";
 import {
   createProviderTimeout,
   providerInputError,
@@ -22,7 +24,6 @@ import {
   providerUserAgent,
   readProviderJsonBody,
   readProviderTextBody,
-  readTransitFileInput,
   requiredInputString,
 } from "../provider-runtime.ts";
 
@@ -98,7 +99,7 @@ function buildPiHoleApiUrl(
 async function performPiHoleRequest(options: PiHoleRequestOptions & { sid: string | null }): Promise<Response> {
   const { context } = options;
   const url = buildPiHoleApiUrl(context, options.path, options.query);
-  const headers = new Headers({ accept: "application/json", "user-agent": providerUserAgent });
+  const headers = new Headers({ "accept": "application/json", "user-agent": providerUserAgent });
   if (options.sid) {
     headers.set("x-ftl-sid", options.sid);
   }
@@ -597,9 +598,7 @@ export async function validatePiHoleCredential(
     profile: {
       accountId: `pi_hole:${baseUrl}`,
       displayName: `Pi-hole (${baseUrl})`,
-      grantedScopes: [],
     },
-    grantedScopes: [],
     metadata: {
       baseUrl,
       apiPath,

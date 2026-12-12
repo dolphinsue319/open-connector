@@ -6,7 +6,7 @@ import type {
   ProviderProxyExecutor,
   ResolvedCredential,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   base64Bytes,
@@ -17,17 +17,13 @@ import {
   optionalString,
   requiredString,
 } from "../../core/cast.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  providerInputError,
-  ProviderRequestError,
-} from "../provider-runtime.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerInputError, ProviderRequestError } from "../provider-runtime.ts";
 
 const service = "crowdin";
 const crowdinUserUrl = "https://api.crowdin.com/api/v2/user";
 const crowdinPublicApiBaseUrl = "https://api.crowdin.com/api/v2";
-const crowdinGrantedScopes = ["crowdin.projects.read", "crowdin.source.read", "crowdin.source.write"];
 
 interface CrowdinActionContext {
   accessToken: string;
@@ -89,9 +85,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
     return resolveCrowdinApiBaseUrl(credential && "metadata" in credential ? credential.metadata : undefined);
   },
   auth: { type: "bearer" },
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -99,7 +93,6 @@ export const credentialValidators: CredentialValidators = {
     const profile = await fetchCrowdinCurrentAccount(input.apiKey, fetcher, signal);
     return {
       ...profile,
-      grantedScopes: [...crowdinGrantedScopes],
     };
   },
   async oauth2(input, { fetcher, signal }) {

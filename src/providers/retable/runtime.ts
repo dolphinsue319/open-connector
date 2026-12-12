@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -147,7 +147,6 @@ export async function validateCredential(
   const workspaces = objects(data.workspaces, "Retable workspaces");
   return {
     profile: { displayName: optionalString(workspaces[0]?.name) ?? "Retable API Key" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: retableApiBaseUrl, workspaceCount: workspaces.length },
   };
 }
@@ -160,8 +159,8 @@ async function requestData(input: RequestInput): Promise<unknown> {
     const response = await input.fetcher(url, {
       method: input.method ?? "GET",
       headers: {
-        accept: "application/json",
-        ApiKey: input.apiKey,
+        "accept": "application/json",
+        "ApiKey": input.apiKey,
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

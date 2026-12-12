@@ -1,6 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext, ProviderFetch, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 import type { keepaDealPriceTypes, keepaHistoryTypes, keepaMarketplaces } from "./actions.ts";
 
 import { compactObject, optionalRawString, optionalRecord, rawStringOrNull } from "../../core/cast.ts";
@@ -28,7 +28,7 @@ interface KeepaRequest {
   path: string;
   query?: Record<string, string | number | boolean | undefined>;
   body?: Record<string, unknown>;
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">;
+  context: ApiKeyProviderContext;
   phase: KeepaPhase;
 }
 
@@ -418,7 +418,6 @@ export async function validateKeepaCredential(
       accountId: "keepa-api-key",
       displayName: "Keepa API Key",
     },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: keepaApiBaseUrl,
       validationEndpoint: "/token",
@@ -596,7 +595,7 @@ async function requestKeepa(input: KeepaRequest): Promise<Record<string, unknown
     response = await input.context.fetcher(url, {
       method: input.body ? "POST" : "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         ...(input.body ? { "content-type": "application/json;charset=UTF-8" } : {}),
         "user-agent": providerUserAgent,
       },

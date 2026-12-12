@@ -1,11 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors, mapProviderActionHandlers } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  mapProviderActionHandlers,
   ProviderRequestError,
   providerUserAgent,
   requiredInputString,
@@ -27,10 +26,10 @@ export const executors: ProviderExecutors = defineApiKeyProviderExecutors(
         const response = await fetcher(`${apiBaseUrl}${path}`, {
           method: "POST",
           headers: {
-            accept: "application/json",
+            "accept": "application/json",
             "content-type": "application/json",
             "user-agent": providerUserAgent,
-            authorization: `Bearer ${apiKey}`,
+            "authorization": `Bearer ${apiKey}`,
           },
           body: JSON.stringify(input),
           signal,
@@ -69,7 +68,6 @@ export const credentialValidators: CredentialValidators = {
     requiredInputString(input.apiKey, "API Key");
     return {
       profile: { displayName: "Pushinator API Key" },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl,
         validationMode: "local_non_empty_key",
@@ -83,7 +81,5 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: apiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });

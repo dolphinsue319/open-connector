@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, looseArray, optionalNumber, optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -156,7 +157,6 @@ export async function validateMojoHelpdeskCredential(
   );
   return {
     profile: { accountId: "mojo_helpdesk", displayName: "Mojo Helpdesk API Key" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: mojoHelpdeskApiBaseUrl, validationEndpoint: validationPath },
   };
 }
@@ -193,7 +193,7 @@ async function requestMojo(options: MojoRequest): Promise<unknown> {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
     const headers = new Headers({
-      accept: "application/json",
+      "accept": "application/json",
       "user-agent": providerUserAgent,
       "x-api-key": options.apiKey,
     });

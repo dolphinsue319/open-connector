@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalNumber, optionalString } from "../../core/cast.ts";
 import { ProviderRequestError, readProviderJson } from "../provider-runtime.ts";
@@ -13,7 +13,7 @@ async function request(path: string, input: Record<string, unknown>, context: Ap
   }
   const response = await context.fetcher(new URL(path, dandelionApiBaseUrl), {
     method: "POST",
-    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+    headers: { "accept": "application/json", "content-type": "application/x-www-form-urlencoded" },
     body,
     signal: context.signal,
   });

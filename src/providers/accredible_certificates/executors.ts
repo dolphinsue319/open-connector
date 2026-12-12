@@ -1,6 +1,6 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -11,10 +11,10 @@ import {
   rawStringOrNull,
 } from "../../core/cast.ts";
 import { jsonObject } from "../../core/request.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createProviderTimeout,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   isAbortLikeError,
   providerUserAgent,
   ProviderRequestError,
@@ -76,10 +76,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: accredibleCertificatesApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Token token=" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-    if (!headers.has("content-type")) headers.set("content-type", "application/json");
-  },
+  defaultHeaders: { "accept": "application/json", "content-type": "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -99,7 +96,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: issuer.id === undefined ? "accredible_certificates:api_key" : String(issuer.id),
         displayName: issuer.name ?? issuer.email ?? "Accredible API Key",
       },
-      grantedScopes: [],
       metadata: compactObject({
         apiBaseUrl: accredibleCertificatesApiBaseUrl,
         validationEndpoint: "/v1/issuer/details",
@@ -297,8 +293,8 @@ async function requestAccredibleCertificatesJson(input: {
   let response: Response;
   let payload: unknown;
   const headers: Record<string, string> = {
-    accept: "application/json",
-    authorization: `Token token=${input.apiKey}`,
+    "accept": "application/json",
+    "authorization": `Token token=${input.apiKey}`,
     "user-agent": providerUserAgent,
   };
   if (method === "POST") {

@@ -1,11 +1,14 @@
+import type { ConnectionService } from "../connection-service.ts";
 import type { ActionPolicyService } from "../core/action-policy.ts";
+import type { RuntimeExecutionOptions } from "../core/runtime-execution.ts";
 import type { RuntimeLogger } from "../core/types.ts";
 import type { IRuntimePolicyStore } from "../server/storage/runtime-policy-store.ts";
 import type { IRuntimeTokenStore } from "../server/storage/runtime-token-service.ts";
-import type { TriggerStore } from "./store.ts";
+import type { TriggerStore, TriggerSubscription } from "./store.ts";
 import type { TriggerRunner } from "./trigger-runner.ts";
 
-import { HttpRequestError } from "../server/api/http-utils.ts";
+import { ExecutionError } from "../core/execution-error.ts";
+import { withRuntimeExecution } from "../core/runtime-execution.ts";
 import { withSubscription } from "./subscriptions.ts";
 
 export interface TriggerSubscriptionSummary {
@@ -20,9 +23,10 @@ export interface TriggerSubscriptionSummary {
   reconcileAt: number;
 }
 
-interface TriggerMaintenanceOptions {
+interface TriggerMaintenanceOptions extends RuntimeExecutionOptions {
   store: TriggerStore;
   runner: TriggerRunner;
+  connections: Pick<ConnectionService, "getConnectionGrantTarget">;
   tokens: IRuntimeTokenStore;
   runtimePolicy: IRuntimePolicyStore;
   deploymentPolicy: ActionPolicyService;
@@ -38,8 +42,8 @@ export class TriggerMaintenance {
     this.options = options;
   }
 
-  async list(): Promise<TriggerSubscriptionSummary[]> {
-    return (await this.options.store.list())
+  async list(scope?: string): Promise<TriggerSubscriptionSummary[]> {
+    return (await this.options.store.list(scope))
       .filter((record) => record.mode !== "resource-set")
       .map((record) => ({
         id: record.id,
@@ -54,21 +58,27 @@ export class TriggerMaintenance {
       }));
   }
 
-  async cancel(id: string, signal: AbortSignal): Promise<void> {
+  async cancel(id: string, signal: AbortSignal): Promise<TriggerSubscription["status"]> {
+    let status: TriggerSubscription["status"] = "deleting";
     await withSubscription(this.options.store, id, signal, async (record, save) => {
       if (record.mode === "resource-set")
-        throw new HttpRequestError("invalid_input", "Cancel the owning resource subscriptions.");
-      if (record.status === "deleted" || record.status === "abandoned") return;
+        throw new ExecutionError("invalid_input", "Cancel the owning resource subscriptions.");
+      if (record.status === "deleted" || record.status === "abandoned") {
+        status = record.status;
+        return;
+      }
       record.status = "deleting";
       await save();
       await this.options.runner.cleanup(record, save, signal);
+      status = record.status;
     });
+    return status;
   }
 
   async abandon(id: string, signal: AbortSignal): Promise<void> {
     await withSubscription(this.options.store, id, signal, async (record, save) => {
       if (record.mode === "resource-set")
-        throw new HttpRequestError("invalid_input", "Abandon the owning resource subscriptions.");
+        throw new ExecutionError("invalid_input", "Abandon the owning resource subscriptions.");
       if (record.status === "deleted" || record.status === "abandoned") return;
       if (record.mode === "resource") await this.options.runner.abandonResource(record, signal);
       record.status = "abandoned";
@@ -78,7 +88,7 @@ export class TriggerMaintenance {
 
   run(): Promise<void> {
     if (this.shutdown.signal.aborted) return Promise.resolve();
-    this.pending ??= this.runBatch()
+    this.pending ??= withRuntimeExecution(this.options, { operation: "runtime" }, () => this.runBatch())
       .catch(() => {
         this.options.logger?.warn(
           { errorCode: "trigger_cleanup_failed" },
@@ -128,7 +138,8 @@ export class TriggerMaintenance {
             record.status === "active" &&
             token &&
             policy.evaluateTrigger(record.triggerId).allowed &&
-            policy.evaluateConnection(record.connectionId).allowed
+            policy.evaluateConnection(await this.options.connections.getConnectionGrantTarget(record.connectionId))
+              .allowed
           ) {
             await save();
             return;

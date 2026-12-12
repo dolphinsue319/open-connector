@@ -1,5 +1,6 @@
+import type { McpHttpTransport, McpProtocolVersion } from "./mcp-client.ts";
 import type { ProviderFetch } from "./provider-runtime.ts";
-import type { ToolAnnotations } from "@modelcontextprotocol/client";
+import type { FetchLike, ToolAnnotations } from "@modelcontextprotocol/client";
 
 import {
   Client,
@@ -11,7 +12,7 @@ import {
   SseError,
   UnauthorizedError,
 } from "@modelcontextprotocol/client";
-import { withMcpClient } from "./mcp-client.ts";
+import { withMcpClient, createMcpDiagnosticFetch } from "./mcp-client.ts";
 import {
   createProviderTimeout,
   isAbortLikeError,
@@ -30,8 +31,11 @@ export interface McpToolSummary {
   annotations?: ToolAnnotations;
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
 }
 export interface McpToolOptions {
+  transport?: McpHttpTransport;
+  protocolVersion?: McpProtocolVersion;
   endpoint: string;
   service: string;
   fetcher?: ProviderFetch;
@@ -46,17 +50,18 @@ export interface McpToolOptions {
   toolListMaxTools?: number;
   toolListTimeoutMs?: number;
 }
-async function withToolClient<T>(input: McpToolOptions, run: (client: Client) => Promise<T>): Promise<T> {
+export async function withMcpToolClient<T>(input: McpToolOptions, run: (client: Client) => Promise<T>): Promise<T> {
   const fetcher = input.fetcher ?? providerFetch;
   const limitedFetcher = createLimitedMcpFetch(fetcher, input.service, input.maxResponseBytes);
   return withMcpClient(
     {
       endpoint: new URL(input.endpoint),
-      transport: "streamable_http",
+      transport: input.transport ?? "streamable_http",
+      protocolVersion: input.protocolVersion,
       signal: input.signal,
       headers: { "user-agent": providerUserAgent, ...input.headers },
       redirect: input.redirect,
-      fetcher: limitedFetcher,
+      fetcher: createMcpDiagnosticFetch(limitedFetcher, input.transport ?? "streamable_http", input.service),
       mapError: (error) => mapMcpError(input.service, error),
       terminateSession: input.terminateSession,
     },
@@ -68,11 +73,12 @@ function createLimitedMcpFetch(
   fetcher: ProviderFetch,
   service: string,
   maxResponseBytes: number | undefined,
-): ProviderFetch {
+): FetchLike {
   if (maxResponseBytes === undefined) return fetcher;
   return async (url, init) => limitMcpResponse(await fetcher(url, init), service, maxResponseBytes);
 }
 interface ListMcpToolsOptions {
+  includeMetadata?: boolean;
   includeOutputSchema?: boolean;
   includeAnnotations?: boolean;
 }
@@ -81,9 +87,10 @@ export async function listMcpTools(
   input: McpToolOptions,
   options: ListMcpToolsOptions = {},
 ): Promise<McpToolSummary[]> {
-  return withToolClient(input, async (client) => {
+  return withMcpToolClient(input, async (client) => {
     const tools = await listAllStreamableHttpMcpTools(client, input);
     return tools.map((tool) => ({
+      metadata: options.includeMetadata ? tool._meta : undefined,
       name: tool.name,
       description: tool.description,
       annotations: options.includeAnnotations ? tool.annotations : undefined,
@@ -101,7 +108,7 @@ interface CallMcpToolOptions extends McpToolOptions {
 }
 
 export async function callMcpTool(input: CallMcpToolOptions): Promise<unknown> {
-  return withToolClient(input, async (client) => {
+  return withMcpToolClient(input, async (client) => {
     if (input.authorizeTool) {
       const tools = await listAllStreamableHttpMcpTools(client, input);
       const matchingTools = tools.filter((tool) => tool.name === input.toolName);
@@ -124,7 +131,7 @@ export async function callMcpTool(input: CallMcpToolOptions): Promise<unknown> {
           name: input.toolName,
           arguments: input.arguments,
         },
-        { signal: requestTimeout.signal },
+        { signal: requestTimeout.signal, timeout: input.requestTimeoutMs },
       );
     } finally {
       requestTimeout.cleanup();
@@ -300,13 +307,6 @@ function mapMcpError(service: string, error: unknown) {
 
   if (isAbortLikeError(error)) {
     return new ProviderRequestError(504, `${service} MCP request timed out`, undefined, "provider_error");
-  }
-
-  if (error instanceof SdkError && typeof error.data === "object" && error.data !== null) {
-    const cause = "cause" in error.data ? error.data.cause : undefined;
-    if (cause instanceof ProviderRequestError) {
-      return cause;
-    }
   }
 
   if (error instanceof UnauthorizedError) {

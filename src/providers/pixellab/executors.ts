@@ -1,12 +1,9 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-executors.ts";
 
-import {
-  combineProviderActionHandlers,
-  createProviderFetch,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-} from "../provider-runtime.ts";
+import { combineProviderActionHandlers, defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { createProviderFetch } from "../provider-runtime.ts";
 import { pixellabCharacterActionHandlers } from "./runtime-character.ts";
 import { pixellabImageExtraActionHandlers } from "./runtime-image-extra.ts";
 import { pixellabImageActionHandlers } from "./runtime-image.ts";
@@ -35,9 +32,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: pixellabApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {

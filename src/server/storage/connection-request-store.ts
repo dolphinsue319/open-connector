@@ -1,9 +1,10 @@
-import type { StoredConnection, StoredSaasConnection } from "../../connection-service.ts";
+import type { StoredConnection, StoredSaasConnection } from "../../connection-store.ts";
 import type { ResolvedCredential } from "../../core/types.ts";
 import type { OAuthAuthorizationState } from "../../oauth/oauth-flow-service.ts";
 import type { ISecretCodec } from "../secrets/secret-codec-core.ts";
 import type { RuntimeRow } from "./runtime-sql.ts";
 
+import { initializeRetirement, lockRetirement, retirementMatches } from "./connection-retirement.ts";
 import { queueSaasConnections, queueSaasRequests } from "./saas-project-store.ts";
 
 export interface ConnectionRequest {
@@ -68,6 +69,11 @@ export interface SaasCandidate {
 export type RequestTransaction = (statements: RequestStatement[]) => Promise<RuntimeRow[][]>;
 
 /** Shared SQL lifecycle for SQLite, PostgreSQL and D1. Secrets use the runtime's codec. */
+/** The owner of connection requests started for a scope, by its tenant token or by the admin. */
+export function scopeOwner(scope: string): string {
+  return `scope:${scope}`;
+}
+
 export class ConnectionRequestStore {
   private readonly transaction: RequestTransaction;
   private readonly secretCodec: ISecretCodec;
@@ -80,11 +86,14 @@ export class ConnectionRequestStore {
   async create(pending: PendingConnectionRequest): Promise<void> {
     const now = Date.parse(pending.createdAt);
     const value = await this.secretCodec.encode(JSON.stringify(pending));
+    const fence = retirementMatches(pending.service, pending.connectionName, pending.retirementGeneration);
     await this.transaction([
-      ...this.retireRequests(pending.owner, pending.service, now),
+      initializeRetirement(pending.service, pending.connectionName, pending.retirementGeneration),
+      lockRetirement(pending.service, pending.connectionName, pending.retirementGeneration),
+      ...this.retireRequests(pending.owner, pending.service, now, fence),
       {
-        sql: `insert into connection_requests (id, owner, service, state, phase, status, value, expires_at, created_at, updated_at)
-          values (?, ?, ?, ?, 'pending', 'initiated', ?, ?, ?, ?)`,
+        sql: `insert into connection_requests (id, owner, service, state, phase, status, value, expires_at, created_at, updated_at, connection_name)
+          select ?, ?, ?, ?, 'pending', 'initiated', ?, ?, ?, ?, ? where ${fence.sql}`,
         values: [
           pending.connectionRequestId,
           pending.owner,
@@ -94,17 +103,19 @@ export class ConnectionRequestStore {
           pending.expiresAt,
           now,
           now,
+          pending.connectionName,
+          ...fence.values,
         ],
       },
     ]);
   }
 
-  async get(id: string, owner: string): Promise<ConnectionRequest | undefined> {
+  async get(id: string, owner?: string): Promise<ConnectionRequest | undefined> {
     const now = Date.now();
     const [[row]] = await this.transaction([
       {
-        sql: "select id, service, status, app_id, error_code, error_message, expires_at, created_at, updated_at from connection_requests where id = ? and owner = ? and expires_at > ?",
-        values: [id, owner, new Date(now - 86_400_000).toISOString()],
+        sql: `select id, service, status, app_id, error_code, error_message, expires_at, created_at, updated_at from connection_requests where id = ? and ${owner === undefined ? "1 = 1" : "owner = ?"} and expires_at > ?`,
+        values: [id, ...(owner === undefined ? [] : [owner]), new Date(now - 86_400_000).toISOString()],
       },
     ]);
     if (!row) return undefined;
@@ -136,6 +147,17 @@ export class ConnectionRequestStore {
       : undefined;
   }
 
+  async cancelPending(owner: string): Promise<number> {
+    const [rows] = await this.transaction([
+      {
+        sql: `update connection_requests set phase = 'completed', status = 'failed', error_code = 'scope_deleted', error_message = 'The scope was deleted.', value = null, updated_at = ?
+        where kind = 'local' and owner = ? and phase in ('pending', 'processing') returning id`,
+        values: [Date.now(), owner],
+      },
+    ]);
+    return rows.length;
+  }
+
   async fail(id: string, errorCode: string, errorMessage: string): Promise<void> {
     await this.transaction([
       {
@@ -160,8 +182,8 @@ export class ConnectionRequestStore {
         : null;
     signal?.throwIfAborted();
     const now = new Date();
-    const active =
-      "exists (select 1 from connection_requests where kind = 'local' and id = ? and phase = 'processing')";
+    const fence = retirementMatches(pending.service, pending.connectionName, pending.retirementGeneration);
+    const active = `exists (select 1 from connection_requests where kind = 'local' and id = ? and phase = 'processing') and ${fence.sql}`;
     const write: RequestStatement = pending.target
       ? {
           sql: `update connections set value = ?, revision = ?, updated_at = ?, source = 'local',
@@ -176,12 +198,13 @@ export class ConnectionRequestStore {
             id,
             pending.target.revision,
             pending.connectionRequestId,
+            ...fence.values,
             accountId,
           ],
         }
       : {
-          sql: `insert into connections (id, revision, service, connection_name, value, updated_at, provider_account_id)
-        select ?, ?, ?, ?, ?, ?, ? where ${active} returning id`,
+          sql: `insert into connections (id, revision, service, connection_name, value, updated_at, provider_account_id, scope)
+        select ?, ?, ?, ?, ?, ?, ?, ? where ${active} returning id`,
           values: [
             id,
             revision,
@@ -190,15 +213,26 @@ export class ConnectionRequestStore {
             value,
             now.toISOString(),
             accountId,
+            pending.scope ?? null,
             pending.connectionRequestId,
+            ...fence.values,
           ],
         };
     const results = await this.transaction([
+      lockRetirement(pending.service, pending.connectionName, pending.retirementGeneration),
+      // Lock the request row before the connection write. A concurrent cancelPending (scope deletion) then either
+      // commits first, so `active` below no longer matches and nothing is stored, or waits for this transaction and
+      // finds the request completed, in which case the deletion's later sweep sees the stored connection.
+      {
+        sql: "update connection_requests set updated_at = updated_at where kind = 'local' and id = ? and phase = 'processing'",
+        values: [pending.connectionRequestId],
+      },
       { sql: "update connections set revision = revision where id = ?", values: [id] },
       queueSaasConnections(`id = ? and revision = ? and ${active}`, [
         id,
         pending.target?.revision ?? "",
         pending.connectionRequestId,
+        ...fence.values,
       ]),
       write,
       {
@@ -207,30 +241,37 @@ export class ConnectionRequestStore {
         values: [id, now.getTime(), pending.connectionRequestId, id, revision],
       },
     ]);
-    return results[2].length ? id : undefined;
+    return results[4].length ? id : undefined;
   }
 
-  private retireRequests(owner: string, service: string, now: number): RequestStatement[] {
-    const expired = "expires_at <= ?";
-    const superseded = "owner = ? and service = ? and phase = 'pending'";
+  private retireRequests(
+    owner: string,
+    service: string,
+    now: number,
+    fence: RequestStatement = { sql: "1 = 1", values: [] },
+  ): RequestStatement[] {
+    const expired = `expires_at <= ? and ${fence.sql}`;
+    const superseded = `owner = ? and service = ? and phase = 'pending' and ${fence.sql}`;
+    const expiredValues = [new Date(now - 86_400_000).toISOString(), ...fence.values];
+    const supersededValues = [owner, service, ...fence.values];
     return [
-      queueSaasRequests(expired, [new Date(now - 86_400_000).toISOString()]),
-      queueSaasRequests(superseded, [owner, service]),
+      queueSaasRequests(expired, expiredValues),
+      queueSaasRequests(superseded, supersededValues),
       {
         sql: `update connection_requests set phase = 'completed', status = 'failed', error_code = 'request_expired',
           value = null, candidate_value = null, lease_id = null, lease_until = null, updated_at = ?
           where kind = 'saas' and phase <> 'completed' and ${expired}`,
-        values: [now, new Date(now - 86_400_000).toISOString()],
+        values: [now, ...expiredValues],
       },
       {
-        sql: "delete from connection_requests where expires_at <= ?",
-        values: [new Date(now - 86_400_000).toISOString()],
+        sql: `delete from connection_requests where ${expired}`,
+        values: expiredValues,
       },
       {
         sql: `update connection_requests set phase = 'completed', status = 'failed', error_code = 'request_superseded',
           error_message = 'A newer authorization request replaced this request.', value = null, candidate_value = null,
           lease_id = null, lease_until = null, updated_at = ? where ${superseded} and (kind = 'saas' or expires_at > ?)`,
-        values: [now, owner, service, new Date(now).toISOString()],
+        values: [now, ...supersededValues, new Date(now).toISOString()],
       },
     ];
   }

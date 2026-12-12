@@ -5,7 +5,6 @@ import type {
   StoredMarketplaceConfig,
 } from "../../../marketplace/marketplace-service.ts";
 import type { IOAuthClientConfigStore, OAuthClientConfig } from "../../../oauth/oauth-client-config-service.ts";
-import type { IOAuthStateStore, OAuthAuthorizationState } from "../../../oauth/oauth-flow-service.ts";
 import type { D1DatabaseBinding } from "../../cloudflare/cloudflare-bindings.ts";
 import type { ISecretCodec } from "../../secrets/secret-codec-core.ts";
 import type { RequestTransaction } from "../connection-request-store.ts";
@@ -15,6 +14,16 @@ import type {
   IdempotencyClaimResult,
   IIdempotencyStore,
 } from "../idempotency-store.ts";
+import type {
+  IOAuthClientStore,
+  IOAuthCodeStore,
+  IOAuthSigningKeyStore,
+  IOAuthTokenStore,
+  OAuthAccessTokenRecord,
+  OAuthAuthorizationCodeRecord,
+  OAuthClientRecord,
+  OAuthSigningKeyRecord,
+} from "../oauth-as-stores.ts";
 import type { RuntimeDatabase } from "../runtime-database.ts";
 import type { IRuntimePolicyStore, RuntimePolicyRecord } from "../runtime-policy-store.ts";
 import type { RuntimeRow } from "../runtime-sql.ts";
@@ -25,6 +34,8 @@ import { parseRuntimeActionHttpResult } from "../../api/runtime-api.ts";
 import { PlainTextSecretCodec } from "../../secrets/secret-codec-core.ts";
 import { ConnectionRequestStore } from "../connection-request-store.ts";
 import { SqlConnectionStore } from "../connection-store.ts";
+import { CustomMcpStore } from "../custom-mcp-store.ts";
+import { SqlOAuthStateStore } from "../oauth-state-store.ts";
 import {
   listRunLogs,
   parseJson,
@@ -46,17 +57,22 @@ export interface D1RuntimeDatabaseOptions {
 }
 
 export class D1RuntimeDatabase implements RuntimeDatabase {
+  readonly customMcpStore: CustomMcpStore;
   readonly saasProjectStore: SaasProjectStore;
   readonly connectionRequestStore: ConnectionRequestStore;
   readonly connectionStore: SqlConnectionStore;
   readonly triggerStore: SqlTriggerStore;
   readonly oauthClientConfigStore: D1OAuthClientConfigStore;
-  readonly oauthStateStore: D1OAuthStateStore;
+  readonly oauthStateStore: SqlOAuthStateStore;
   readonly runtimeTokenStore: D1RuntimeTokenStore;
   readonly runtimePolicyStore: D1RuntimePolicyStore;
   readonly runLogStore: D1RunLogStore;
   readonly idempotencyStore: D1IdempotencyStore;
   readonly marketplaceStore: IMarketplaceStore;
+  readonly oauthClientStore: D1OAuthClientStore;
+  readonly oauthCodeStore: D1OAuthCodeStore;
+  readonly oauthTokenStore: D1OAuthTokenStore;
+  readonly oauthSigningKeyStore: D1OAuthSigningKeyStore;
 
   constructor(database: D1DatabaseBinding, options: D1RuntimeDatabaseOptions = {}) {
     const secretCodec = options.secretCodec ?? new PlainTextSecretCodec();
@@ -64,17 +80,26 @@ export class D1RuntimeDatabase implements RuntimeDatabase {
       const results = await database.batch(statements.map(({ sql, values }) => database.prepare(sql).bind(...values)));
       return results.map((result) => result.results ?? []);
     };
+    this.customMcpStore = new CustomMcpStore({
+      secretCodec: secretCodec,
+      transaction,
+      read: async (sql) => (await database.prepare(sql).all()).results ?? [],
+    });
     this.connectionRequestStore = new ConnectionRequestStore(transaction, secretCodec);
     this.connectionStore = new SqlConnectionStore(transaction, secretCodec);
     this.triggerStore = new SqlTriggerStore(transaction, secretCodec);
     this.saasProjectStore = new SaasProjectStore(transaction, secretCodec);
     this.oauthClientConfigStore = new D1OAuthClientConfigStore(database, secretCodec);
-    this.oauthStateStore = new D1OAuthStateStore(database, secretCodec);
+    this.oauthStateStore = new SqlOAuthStateStore(transaction, secretCodec);
     this.runtimeTokenStore = new D1RuntimeTokenStore(database);
     this.runtimePolicyStore = new D1RuntimePolicyStore(database);
     this.runLogStore = new D1RunLogStore(database, options.runLimit ?? DEFAULT_RUN_LIMIT);
     this.idempotencyStore = new D1IdempotencyStore(database, secretCodec);
     this.marketplaceStore = new D1MarketplaceStore(database);
+    this.oauthClientStore = new D1OAuthClientStore(database);
+    this.oauthCodeStore = new D1OAuthCodeStore(database);
+    this.oauthTokenStore = new D1OAuthTokenStore(database);
+    this.oauthSigningKeyStore = new D1OAuthSigningKeyStore(database);
   }
 }
 
@@ -165,43 +190,6 @@ export class D1OAuthClientConfigStore implements IOAuthClientConfigStore {
   }
 }
 
-export class D1OAuthStateStore implements IOAuthStateStore {
-  private readonly database: D1DatabaseBinding;
-  private readonly secretCodec: ISecretCodec;
-
-  constructor(database: D1DatabaseBinding, secretCodec: ISecretCodec) {
-    this.database = database;
-    this.secretCodec = secretCodec;
-  }
-
-  async deleteCreatedBefore(cutoff: string): Promise<void> {
-    await this.database.prepare("delete from oauth_states where created_at < ?").bind(cutoff).run();
-  }
-
-  async set(state: OAuthAuthorizationState): Promise<void> {
-    await this.database
-      .prepare(
-        `
-        insert into oauth_states (state, value, created_at)
-        values (?, ?, ?)
-        on conflict(state) do update set value = excluded.value, created_at = excluded.created_at
-      `,
-      )
-      .bind(state.state, await this.secretCodec.encode(JSON.stringify(state)), state.createdAt)
-      .run();
-  }
-
-  async take(state: string): Promise<OAuthAuthorizationState | undefined> {
-    const row = await this.database
-      .prepare("delete from oauth_states where state = ? returning value")
-      .bind(state)
-      .first<RuntimeRow>();
-    return row
-      ? parseJson<OAuthAuthorizationState>(await this.secretCodec.decode(readString(row, "value")))
-      : undefined;
-  }
-}
-
 export class D1RuntimeTokenStore implements IRuntimeTokenStore {
   private readonly database: D1DatabaseBinding;
 
@@ -216,7 +204,7 @@ export class D1RuntimeTokenStore implements IRuntimeTokenStore {
         insert into runtime_tokens (
           ${runtimeTokenColumns}
         )
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       )
       .bind(
@@ -230,6 +218,8 @@ export class D1RuntimeTokenStore implements IRuntimeTokenStore {
         JSON.stringify(record.allowedTriggers ?? []),
         record.createdAt,
         record.lastUsedAt ?? null,
+        record.scope ?? null,
+        record.allowConnect ? 1 : 0,
       )
       .run();
   }
@@ -247,6 +237,11 @@ export class D1RuntimeTokenStore implements IRuntimeTokenStore {
     return results.map(readRuntimeTokenRow);
   }
 
+  async hasAny(): Promise<boolean> {
+    const row = await this.database.prepare("select 1 from runtime_tokens limit 1").first();
+    return row !== null;
+  }
+
   async findByHash(tokenHash: string): Promise<RuntimeTokenRecord | undefined> {
     const row = await this.database
       .prepare(
@@ -257,6 +252,20 @@ export class D1RuntimeTokenStore implements IRuntimeTokenStore {
       `,
       )
       .bind(tokenHash)
+      .first<RuntimeRow>();
+    return row ? readRuntimeTokenRow(row) : undefined;
+  }
+
+  async findById(id: string): Promise<RuntimeTokenRecord | undefined> {
+    const row = await this.database
+      .prepare(
+        `
+        select ${runtimeTokenColumns}
+        from runtime_tokens
+        where id = ?
+      `,
+      )
+      .bind(id)
       .first<RuntimeRow>();
     return row ? readRuntimeTokenRow(row) : undefined;
   }
@@ -291,6 +300,448 @@ export class D1RuntimeTokenStore implements IRuntimeTokenStore {
   async markUsed(id: string, usedAt: string): Promise<void> {
     await this.database.prepare("update runtime_tokens set last_used_at = ? where id = ?").bind(usedAt, id).run();
   }
+}
+
+export class D1OAuthClientStore implements IOAuthClientStore {
+  private readonly database: D1DatabaseBinding;
+
+  constructor(database: D1DatabaseBinding) {
+    this.database = database;
+  }
+
+  async add(record: OAuthClientRecord): Promise<void> {
+    await this.database
+      .prepare(
+        `
+        insert into oauth_clients (
+          client_id, client_name, registration_type, redirect_uris, scopes,
+          token_endpoint_auth_method, client_secret_hash, metadata_document_url, created_at, rotated_at
+        )
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .bind(
+        record.clientId,
+        record.clientName,
+        record.registrationType,
+        JSON.stringify(record.redirectUris),
+        JSON.stringify(record.scopes),
+        record.tokenEndpointAuthMethod,
+        record.clientSecretHash ?? null,
+        record.metadataDocumentUrl ?? null,
+        record.createdAt,
+        record.rotatedAt ?? null,
+      )
+      .run();
+  }
+
+  async get(clientId: string): Promise<OAuthClientRecord | undefined> {
+    const row = await this.database
+      .prepare("select * from oauth_clients where client_id = ?")
+      .bind(clientId)
+      .first<RuntimeRow>();
+    return row ? readOAuthClientRow(row) : undefined;
+  }
+
+  async list(): Promise<OAuthClientRecord[]> {
+    const { results } = await this.database
+      .prepare("select * from oauth_clients order by created_at desc, client_id desc")
+      .all<RuntimeRow>();
+    return results.map(readOAuthClientRow);
+  }
+
+  async update(record: OAuthClientRecord): Promise<void> {
+    await this.database
+      .prepare(
+        `
+        update oauth_clients
+        set client_name = ?, registration_type = ?, redirect_uris = ?, scopes = ?,
+          token_endpoint_auth_method = ?, client_secret_hash = ?, metadata_document_url = ?, rotated_at = ?
+        where client_id = ?
+      `,
+      )
+      .bind(
+        record.clientName,
+        record.registrationType,
+        JSON.stringify(record.redirectUris),
+        JSON.stringify(record.scopes),
+        record.tokenEndpointAuthMethod,
+        record.clientSecretHash ?? null,
+        record.metadataDocumentUrl ?? null,
+        record.rotatedAt ?? null,
+        record.clientId,
+      )
+      .run();
+  }
+
+  async delete(clientId: string): Promise<boolean> {
+    const result = await this.database.prepare("delete from oauth_clients where client_id = ?").bind(clientId).run();
+    return (result.meta.changes ?? 0) > 0;
+  }
+}
+
+export class D1OAuthCodeStore implements IOAuthCodeStore {
+  private readonly database: D1DatabaseBinding;
+
+  constructor(database: D1DatabaseBinding) {
+    this.database = database;
+  }
+
+  async add(record: OAuthAuthorizationCodeRecord): Promise<void> {
+    await this.database
+      .prepare(
+        `
+        insert into oauth_authorization_codes (
+          code_hash, client_id, redirect_uri, scope, code_challenge, resource,
+          runtime_token_id, issued_at, expires_at, consumed_at
+        )
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .bind(
+        record.codeHash,
+        record.clientId,
+        record.redirectUri,
+        record.scope,
+        record.codeChallenge ?? null,
+        record.resource ?? null,
+        record.runtimeTokenId,
+        record.issuedAt,
+        record.expiresAt,
+        record.consumedAt ?? null,
+      )
+      .run();
+  }
+
+  async consume(codeHash: string): Promise<OAuthAuthorizationCodeRecord | undefined> {
+    // Single conditional UPDATE: atomic single-use even under concurrent exchanges.
+    const row = await this.database
+      .prepare(
+        `
+        update oauth_authorization_codes
+        set consumed_at = ?
+        where code_hash = ?
+          and consumed_at is null
+          and expires_at > ?
+        returning *
+      `,
+      )
+      .bind(Date.now(), codeHash, Date.now())
+      .first<RuntimeRow>();
+    return row ? readOAuthCodeRow(row) : undefined;
+  }
+
+  async listByClient(clientId: string): Promise<OAuthAuthorizationCodeRecord[]> {
+    const { results } = await this.database
+      .prepare("select * from oauth_authorization_codes where client_id = ?")
+      .bind(clientId)
+      .all<RuntimeRow>();
+    return results.map((row) => readOAuthCodeRow(row));
+  }
+
+  async deleteByClient(clientId: string): Promise<void> {
+    await this.database.prepare("delete from oauth_authorization_codes where client_id = ?").bind(clientId).run();
+  }
+
+  async deleteExpired(nowMs: number): Promise<void> {
+    await this.database.prepare("delete from oauth_authorization_codes where expires_at <= ?").bind(nowMs).run();
+  }
+}
+
+export class D1OAuthTokenStore implements IOAuthTokenStore {
+  private readonly database: D1DatabaseBinding;
+
+  constructor(database: D1DatabaseBinding) {
+    this.database = database;
+  }
+
+  async add(record: OAuthAccessTokenRecord): Promise<void> {
+    await this.database
+      .prepare(
+        `
+        insert into oauth_tokens (
+          token_hash, refresh_token_hash, client_id, runtime_token_id, scope, resource,
+          issued_at, expires_at, refresh_expires_at, revoked_at, refresh_consumed_at
+        )
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .bind(
+        record.tokenHash,
+        record.refreshTokenHash ?? null,
+        record.clientId,
+        record.runtimeTokenId,
+        record.scope,
+        record.resource ?? null,
+        record.issuedAt,
+        record.expiresAt,
+        record.refreshExpiresAt ?? null,
+        record.revokedAt ?? null,
+        record.refreshConsumedAt ?? null,
+      )
+      .run();
+  }
+
+  async findByAccessTokenHash(tokenHash: string): Promise<OAuthAccessTokenRecord | undefined> {
+    const row = await this.database
+      .prepare("select * from oauth_tokens where token_hash = ?")
+      .bind(tokenHash)
+      .first<RuntimeRow>();
+    return row ? readOAuthTokenRow(row) : undefined;
+  }
+
+  async findByRefreshTokenHash(tokenHash: string): Promise<OAuthAccessTokenRecord | undefined> {
+    const row = await this.database
+      .prepare("select * from oauth_tokens where refresh_token_hash = ?")
+      .bind(tokenHash)
+      .first<RuntimeRow>();
+    return row ? readOAuthTokenRow(row) : undefined;
+  }
+
+  async rotateRefreshToken(
+    oldRefreshTokenHash: string,
+    successor: OAuthAccessTokenRecord,
+  ): Promise<OAuthAccessTokenRecord | undefined> {
+    // D1 batches run in a single implicit transaction but cannot branch
+    // between statements, so both writes carry the same redeemability guard:
+    // the successor is inserted via INSERT ... SELECT ... WHERE EXISTS only
+    // when the old refresh token is still redeemable, and the consumption
+    // time is stamped by an UPDATE under the same predicate. If the old
+    // token was already consumed, revoked, or expired, both statements are
+    // no-ops, no successor row appears, and the old token is left untouched.
+    const now = Date.now();
+    const guard =
+      "revoked_at is null and refresh_consumed_at is null and refresh_expires_at is not null and refresh_expires_at > ?";
+    const results = await this.database.batch([
+      this.database
+        .prepare(`select * from oauth_tokens where refresh_token_hash = ? and ${guard}`)
+        .bind(oldRefreshTokenHash, now),
+      this.database
+        .prepare(
+          `
+          insert into oauth_tokens (
+            token_hash, refresh_token_hash, client_id, runtime_token_id, scope, resource,
+            issued_at, expires_at, refresh_expires_at, revoked_at
+          )
+          select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          where exists (
+            select 1 from oauth_tokens
+            where refresh_token_hash = ? and ${guard}
+          )
+          returning token_hash
+        `,
+        )
+        .bind(
+          successor.tokenHash,
+          successor.refreshTokenHash ?? null,
+          successor.clientId,
+          successor.runtimeTokenId,
+          successor.scope,
+          successor.resource ?? null,
+          successor.issuedAt,
+          successor.expiresAt,
+          successor.refreshExpiresAt ?? null,
+          successor.revokedAt ?? null,
+          oldRefreshTokenHash,
+          now,
+        ),
+      this.database
+        .prepare(`update oauth_tokens set refresh_consumed_at = ? where refresh_token_hash = ? and ${guard}`)
+        .bind(now, oldRefreshTokenHash, now),
+    ]);
+    const row = (results[0]?.results ?? [])[0];
+    if (!row) {
+      return undefined;
+    }
+    // The consumed record is read after the batch commits, so it reflects the
+    // nulled refresh hash exactly like the transactional backends' RETURNING.
+    return this.findByAccessTokenHash(readOAuthTokenRow(row).tokenHash);
+  }
+
+  async listByClient(clientId: string): Promise<OAuthAccessTokenRecord[]> {
+    const { results } = await this.database
+      .prepare("select * from oauth_tokens where client_id = ? order by issued_at, token_hash")
+      .bind(clientId)
+      .all<RuntimeRow>();
+    return results.map(readOAuthTokenRow);
+  }
+
+  async revokeByGrant(clientId: string, runtimeTokenId: string): Promise<number> {
+    const result = await this.database
+      .prepare(
+        `
+        update oauth_tokens
+        set revoked_at = ?
+        where client_id = ? and runtime_token_id = ? and revoked_at is null
+      `,
+      )
+      .bind(Date.now(), clientId, runtimeTokenId)
+      .run();
+    return result.meta.changes ?? 0;
+  }
+
+  async deleteExpired(nowMs: number): Promise<void> {
+    await this.database
+      .prepare(
+        `
+        delete from oauth_tokens
+        where expires_at <= ?
+          and (refresh_expires_at is null or refresh_expires_at <= ?)
+      `,
+      )
+      .bind(nowMs, nowMs)
+      .run();
+  }
+}
+
+export class D1OAuthSigningKeyStore implements IOAuthSigningKeyStore {
+  private readonly database: D1DatabaseBinding;
+
+  constructor(database: D1DatabaseBinding) {
+    this.database = database;
+  }
+
+  async add(record: OAuthSigningKeyRecord): Promise<void> {
+    await this.database
+      .prepare(
+        `
+        insert into oauth_signing_keys (kid, private_key, public_key, created_at, retired_at)
+        values (?, ?, ?, ?, ?)
+      `,
+      )
+      .bind(
+        record.kid,
+        JSON.stringify(record.privateKeyJwk),
+        JSON.stringify(record.publicKeyJwk),
+        record.createdAt,
+        record.retiredAt ?? null,
+      )
+      .run();
+  }
+
+  async active(): Promise<OAuthSigningKeyRecord> {
+    const existing = await this.readActive();
+    if (existing) {
+      return existing;
+    }
+    const record = await generateSigningKeyRecord();
+    try {
+      await this.add(record);
+    } catch {
+      // A concurrent worker inserted a key with the same primary key first; use theirs.
+      const raced = await this.readActive();
+      if (raced) {
+        return raced;
+      }
+      throw new Error("Failed to persist a new OAuth signing key.");
+    }
+    return record;
+  }
+
+  async all(): Promise<OAuthSigningKeyRecord[]> {
+    const { results } = await this.database
+      .prepare("select * from oauth_signing_keys where retired_at is null order by created_at desc, kid desc")
+      .all<RuntimeRow>();
+    return results.map(readOAuthSigningKeyRow);
+  }
+
+  async retire(kid: string): Promise<void> {
+    await this.database
+      .prepare("update oauth_signing_keys set retired_at = ? where kid = ? and retired_at is null")
+      .bind(new Date().toISOString(), kid)
+      .run();
+  }
+
+  private async readActive(): Promise<OAuthSigningKeyRecord | undefined> {
+    const row = await this.database
+      .prepare("select * from oauth_signing_keys where retired_at is null order by created_at desc, kid desc")
+      .first<RuntimeRow>();
+    return row ? readOAuthSigningKeyRow(row) : undefined;
+  }
+}
+
+async function generateSigningKeyRecord(): Promise<OAuthSigningKeyRecord> {
+  // `jose` is a lazy-only package (see eager-imports.test.ts): dynamic import only.
+  const { exportJWK, generateKeyPair } = await import("jose");
+  const { publicKey, privateKey } = await generateKeyPair("ES256", { extractable: true });
+  return {
+    kid: crypto.randomUUID(),
+    privateKeyJwk: await exportJWK(privateKey),
+    publicKeyJwk: await exportJWK(publicKey),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function readOAuthClientRow(row: RuntimeRow): OAuthClientRecord {
+  return {
+    clientId: readString(row, "client_id"),
+    clientName: readString(row, "client_name"),
+    registrationType: readString(row, "registration_type") as OAuthClientRecord["registrationType"],
+    redirectUris: parseJson<string[]>(readString(row, "redirect_uris")),
+    scopes: parseJson<string[]>(readString(row, "scopes")),
+    tokenEndpointAuthMethod: readString(
+      row,
+      "token_endpoint_auth_method",
+    ) as OAuthClientRecord["tokenEndpointAuthMethod"],
+    clientSecretHash: readOptionalString(row, "client_secret_hash"),
+    metadataDocumentUrl: readOptionalString(row, "metadata_document_url"),
+    createdAt: readString(row, "created_at"),
+    rotatedAt: readOptionalString(row, "rotated_at"),
+  };
+}
+
+function readOAuthCodeRow(row: RuntimeRow): OAuthAuthorizationCodeRecord {
+  return {
+    codeHash: readString(row, "code_hash"),
+    clientId: readString(row, "client_id"),
+    redirectUri: readString(row, "redirect_uri"),
+    scope: readString(row, "scope"),
+    codeChallenge: readOptionalString(row, "code_challenge"),
+    resource: readOptionalString(row, "resource"),
+    runtimeTokenId: readString(row, "runtime_token_id"),
+    issuedAt: readString(row, "issued_at"),
+    expiresAt: readOptionalNumber(row, "expires_at")!,
+    consumedAt: readOptionalNumber(row, "consumed_at"),
+  };
+}
+
+function readOAuthTokenRow(row: RuntimeRow): OAuthAccessTokenRecord {
+  return {
+    tokenHash: readString(row, "token_hash"),
+    refreshTokenHash: readOptionalString(row, "refresh_token_hash"),
+    clientId: readString(row, "client_id"),
+    runtimeTokenId: readString(row, "runtime_token_id"),
+    scope: readString(row, "scope"),
+    resource: readOptionalString(row, "resource"),
+    issuedAt: readString(row, "issued_at"),
+    expiresAt: readOptionalNumber(row, "expires_at")!,
+    refreshExpiresAt: readOptionalNumber(row, "refresh_expires_at"),
+    revokedAt: readOptionalNumber(row, "revoked_at"),
+    refreshConsumedAt: readOptionalNumber(row, "refresh_consumed_at"),
+  };
+}
+
+function readOAuthSigningKeyRow(row: RuntimeRow): OAuthSigningKeyRecord {
+  return {
+    kid: readString(row, "kid"),
+    privateKeyJwk: parseJson<JsonWebKey>(readString(row, "private_key")),
+    publicKeyJwk: parseJson<JsonWebKey>(readString(row, "public_key")),
+    createdAt: readString(row, "created_at"),
+    retiredAt: readOptionalString(row, "retired_at"),
+  };
+}
+
+function readOptionalString(row: RuntimeRow, key: string): string | undefined {
+  const value = row[key];
+  return value === null || value === undefined ? undefined : String(value);
+}
+
+function readOptionalNumber(row: RuntimeRow, key: string): number | undefined {
+  const value = row[key];
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  return typeof value === "number" ? value : Number(value);
 }
 
 export class D1RuntimePolicyStore implements IRuntimePolicyStore {
@@ -331,28 +782,38 @@ export class D1IdempotencyStore implements IIdempotencyStore {
   }
 
   async claim(input: IdempotencyClaimInput): Promise<IdempotencyClaimResult> {
-    await this.database.prepare("delete from idempotency_records where expires_at <= ?").bind(input.now).run();
-
-    const inserted = await this.database
-      .prepare(
-        `
-        insert into idempotency_records (
-          key_hash, claim_id, request_hash, state, response_value, created_at, expires_at
+    // D1 batches run in a single transaction, so the delete, insert, and select
+    // behave like the SQLite and PostgreSQL claim, which wrap the same three
+    // statements in one transaction. Issued separately, a concurrent claim's
+    // expiry sweep can remove the competing row between the insert conflict and
+    // the select, and the claim failed with an internal error instead of the
+    // stored in_progress, conflict, or completed result.
+    const results = await this.database.batch([
+      this.database.prepare("delete from idempotency_records where expires_at <= ?").bind(input.now),
+      this.database
+        .prepare(
+          `
+          insert into idempotency_records (
+            key_hash, claim_id, request_hash, state, response_value, created_at, expires_at
+          )
+          values (?, ?, ?, 'in_progress', null, ?, ?)
+          on conflict(key_hash) do nothing
+          returning claim_id
+        `,
         )
-        values (?, ?, ?, 'in_progress', null, ?, ?)
-        on conflict(key_hash) do nothing
-      `,
-      )
-      .bind(input.keyHash, input.claimId, input.requestHash, input.now, input.expiresAt)
-      .run();
-    if ((inserted.meta.changes ?? 0) > 0) {
+        .bind(input.keyHash, input.claimId, input.requestHash, input.now, input.expiresAt),
+      this.database
+        .prepare("select request_hash, state, response_value from idempotency_records where key_hash = ?")
+        .bind(input.keyHash),
+    ]);
+
+    // Only this claim's insert returns a row; a conflicting insert returns none
+    // and leaves the existing record to the select, exactly like the row count
+    // the other backends read from their insert.
+    if ((results[1]?.results?.length ?? 0) > 0) {
       return { kind: "acquired" };
     }
-
-    const row = await this.database
-      .prepare("select request_hash, state, response_value from idempotency_records where key_hash = ?")
-      .bind(input.keyHash)
-      .first<RuntimeRow>();
+    const row = results[2]?.results?.[0];
     if (!row) {
       throw new Error("Idempotency record disappeared while claiming it.");
     }
@@ -406,9 +867,10 @@ export class D1RunLogStore implements IRunLogStore {
     await this.database
       .prepare(
         `
-        insert into runs (id, service, action_id, caller, started_at, completed_at, ok, value)
-        values (?, ?, ?, ?, ?, ?, ?, ?)
+        insert into runs (id, service, action_id, caller, started_at, completed_at, ok, value, scope)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?)
         on conflict(id) do update set
+          scope = excluded.scope,
           service = excluded.service,
           action_id = excluded.action_id,
           caller = excluded.caller,
@@ -427,6 +889,7 @@ export class D1RunLogStore implements IRunLogStore {
         run.completedAt,
         run.ok ? 1 : 0,
         JSON.stringify(run),
+        run.scope ?? null,
       )
       .run();
 
@@ -471,6 +934,11 @@ export class D1RunLogStore implements IRunLogStore {
         return results;
       },
     );
+  }
+
+  async deleteByScope(scope: string): Promise<number> {
+    const result = await this.database.prepare("delete from runs where scope = ?").bind(scope).run();
+    return result.meta.changes ?? 0;
   }
 }
 

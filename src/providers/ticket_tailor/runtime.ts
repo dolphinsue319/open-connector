@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
@@ -120,7 +121,6 @@ export async function validateTicketTailorCredential(
   await requestTicketTailorJson({ apiKey, path: "/v1/ping", fetcher, signal });
   return {
     profile: { accountId: "ticket-tailor", displayName: "Ticket Tailor Box Office" },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: ticketTailorApiBaseUrl,
       validationEndpoint: "/v1/ping",
@@ -146,8 +146,8 @@ async function requestTicketTailorJson(input: RequestInput): Promise<unknown> {
     const response = await input.fetcher(url, {
       method: "GET",
       headers: {
-        accept: "application/json",
-        authorization: basicAuthorizationHeader(`${input.apiKey}:`),
+        "accept": "application/json",
+        "authorization": basicAuthorizationHeader(`${input.apiKey}:`),
         "user-agent": providerUserAgent,
       },
       signal,
@@ -177,7 +177,6 @@ function createError(response: Response, payload: unknown): ProviderRequestError
     response.status || 502,
     code ? `[${code}] ${upstreamMessage}` : upstreamMessage,
     payload,
-    code,
   );
 }
 function requireArray(value: unknown, label: string): unknown[] {

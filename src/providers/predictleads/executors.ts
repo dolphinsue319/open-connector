@@ -1,15 +1,15 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { optionalInteger, optionalRecord, optionalString, requiredString } from "../../core/cast.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineProviderExecutors,
-  defineProviderProxy,
   providerInputError,
   ProviderRequestError,
   providerUserAgent,
   requiredInputString,
-  requireApiKeyCredential,
   runProviderRequest,
 } from "../provider-runtime.ts";
 
@@ -84,7 +84,6 @@ export const credentialValidators: CredentialValidators = {
     );
     return {
       profile: { displayName: "PredictLeads API Key" },
-      grantedScopes: [],
       metadata: { apiBaseUrl: baseUrl, validationEndpoint: "/technologies" },
     };
   },
@@ -125,7 +124,7 @@ async function requestPredictLeads(
       if (value !== undefined) url.searchParams.set(key, String(value));
     const response = await fetcher(url, {
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "user-agent": providerUserAgent,
         "X-Api-Key": apiKey,
         "X-Api-Token": apiToken,

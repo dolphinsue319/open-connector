@@ -1,15 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  mapProviderActionHandlers,
-  ProviderRequestError,
-  requiredResponseRecord,
-  runProviderRequest,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors, mapProviderActionHandlers } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError, requiredResponseRecord, runProviderRequest } from "../provider-runtime.ts";
 import { dynalistActions } from "./actions.ts";
 const baseUrl = "https://dynalist.io/api/v1";
 const endpoints: Record<string, string> = {
@@ -36,7 +31,7 @@ export const executors: ProviderExecutors = defineApiKeyProviderExecutors(
 export const credentialValidators: CredentialValidators = {
   async apiKey(input, { fetcher, signal }) {
     await requestDynalist("/pref/get", { key: "inbox_move_position" }, input.apiKey, fetcher, true, signal);
-    return { profile: { displayName: "Dynalist Account" }, grantedScopes: [], metadata: {} };
+    return { profile: { displayName: "Dynalist Account" }, metadata: {} };
   },
 };
 export const proxy: ProviderProxyExecutor = defineProviderProxy({
@@ -44,9 +39,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl,
   auth: { type: "api_key_json_body", name: "token" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 async function requestDynalist(
   endpoint: string,
@@ -59,7 +52,7 @@ async function requestDynalist(
   return runProviderRequest({ label: "Dynalist", signal: parentSignal }, async (signal) => {
     const response = await fetcher(`${baseUrl}${endpoint}`, {
       method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
+      headers: { "accept": "application/json", "content-type": "application/json" },
       body: JSON.stringify({ ...body, token: apiKey }),
       signal,
     });

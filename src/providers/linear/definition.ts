@@ -3,6 +3,7 @@ import type { ProviderDefinition } from "../../core/types.ts";
 import { linearActions } from "./actions.ts";
 import { linearOAuthScopes } from "./scopes.ts";
 import { snapshot as triggerSnapshot0_0 } from "./trigger-on-issue-changed.definition.ts";
+import { snapshot as issueEventSnapshot } from "./trigger-on-issue-event.definition.ts";
 import { triggerPermissions } from "./trigger-permissions.ts";
 
 const service = "linear";
@@ -13,6 +14,8 @@ const service = "linear";
 export const provider: ProviderDefinition = {
   service,
   displayName: "Linear",
+  description:
+    "Linear through its API: typed operations and triggers on issue events, with OAuth or an API key. Linear MCP offers Linear's own, smaller tool set instead.",
   categories: ["Productivity", "Developer Tools"],
   authTypes: ["oauth2", "api_key"],
   auth: [
@@ -36,6 +39,6 @@ export const provider: ProviderDefinition = {
   ],
   homepageUrl: "https://linear.app",
   actions: linearActions,
-  triggers: [triggerSnapshot0_0],
+  triggers: [triggerSnapshot0_0, issueEventSnapshot],
   triggerPermissions,
 };

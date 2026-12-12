@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, looseArray, optionalRecord, optionalString } from "../../core/cast.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
@@ -139,7 +140,6 @@ export async function validateRiddleQuizMakerCredential(
       accountId: "api_key",
       displayName: optionalString(first?.name) ?? optionalString(first?.title) ?? "Riddle API Key",
     },
-    grantedScopes: [],
     metadata: { apiBaseUrl: riddleQuizMakerApiBaseUrl, validationEndpoint: "/project/list" },
   };
 }
@@ -166,8 +166,8 @@ async function requestRiddle(
       if (value !== undefined) url.searchParams.set(key, String(value));
     const hasBody = request.body !== undefined;
     const headers = new Headers({
-      accept: "application/json",
-      authorization: `Bearer ${context.apiKey}`,
+      "accept": "application/json",
+      "authorization": `Bearer ${context.apiKey}`,
       "user-agent": providerUserAgent,
     });
     if (hasBody) headers.set("content-type", "application/json");

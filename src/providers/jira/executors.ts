@@ -4,24 +4,34 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
   optionalBoolean,
   optionalInteger as asOptionalInteger,
+  optionalRawString,
   optionalRecord as asOptionalObject,
   optionalString as asOptionalString,
-  optionalStringArray,
 } from "../../core/cast.ts";
-import { assertPublicHttpUrl, isPrivateNetworkAccessAllowed } from "../../core/request.ts";
+import {
+  assertPublicHttpUrl,
+  encodePathSegment,
+  isPrivateNetworkAccessAllowed,
+  storeResponseInTransit,
+} from "../../core/request.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { downloadUploadSource, readTransitFileInput } from "../provider-files.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createProviderFetch,
   ProviderRequestError,
-  defineProviderExecutors,
-  defineProviderProxy,
   providerUserAgent,
+  providerInputError,
+  runProviderRequest,
 } from "../provider-runtime.ts";
+import { jiraIssueEvents } from "./trigger-on-issue-event.ts";
 
 type JiraAccessibleResource = {
   id?: unknown;
@@ -49,6 +59,7 @@ type JiraActionContext = {
   fetcher: typeof fetch;
   providerMetadata?: Record<string, unknown>;
   deployment: "cloud" | "server";
+  transitFiles?: ExecutionContext["transitFiles"];
   signal?: AbortSignal;
 };
 
@@ -107,6 +118,12 @@ export const jiraActionHandlers: ProviderActionHandlers<"jira", JiraActionHandle
   add_comment(input, context) {
     return addComment(input, context);
   },
+  download_attachment(input, context) {
+    return downloadAttachment(input, context);
+  },
+  upload_attachment(input, context) {
+    return uploadAttachment(input, context);
+  },
 };
 
 async function fetchJiraCurrentAccount(
@@ -118,7 +135,7 @@ async function fetchJiraCurrentAccount(
     accountId: string;
     displayName: string;
   };
-  grantedScopes: string[];
+  grantedScopes?: string[];
   metadata: Record<string, unknown>;
 }> {
   const accessibleResourcesResponse = await fetcher(jiraAccessibleResourcesUrl, {
@@ -138,7 +155,6 @@ async function fetchJiraCurrentAccount(
         accountId: "jira",
         displayName: "Jira Cloud",
       },
-      grantedScopes: [],
       metadata: {
         resourceCount: resources.length,
         validationEndpoint: "/oauth/token/accessible-resources",
@@ -157,7 +173,7 @@ async function fetchJiraCurrentAccount(
       accountId: `jira:${cloudId}`,
       displayName: siteName,
     },
-    grantedScopes: mapJiraGrantedScopes(resourceScopes),
+    grantedScopes: resourceScopes,
     metadata: compactObject({
       cloudId,
       siteUrl,
@@ -181,7 +197,7 @@ async function fetchJiraServerCurrentAccount(
     accountId: string;
     displayName: string;
   };
-  grantedScopes: string[];
+  grantedScopes?: string[];
   metadata: Record<string, unknown>;
 }> {
   const currentUser = await jiraJsonRequest<JiraCurrentUserPayload>({
@@ -204,7 +220,6 @@ async function fetchJiraServerCurrentAccount(
       accountId: buildJiraServerAccountId(apiBaseUrl, accountKey),
       displayName,
     },
-    grantedScopes: [],
     metadata: compactObject({
       apiBaseUrl,
       validationEndpoint: jiraCurrentUserPath,
@@ -214,21 +229,6 @@ async function fetchJiraServerCurrentAccount(
       timeZone: asOptionalString(currentUser.timeZone),
     }),
   };
-}
-
-function mapJiraGrantedScopes(providerScopes: string[]): string[] {
-  const scopes: string[] = [];
-
-  if (providerScopes.includes("write:jira-work")) {
-    scopes.push("read:jira-work", "read:jira-user", "write:jira-work");
-    return scopes;
-  }
-
-  if (providerScopes.includes("read:jira-work")) {
-    scopes.push("read:jira-work", "read:jira-user");
-  }
-
-  return scopes;
 }
 
 export const executors: ProviderExecutors = defineProviderExecutors<JiraActionContext>({
@@ -242,6 +242,7 @@ export const executors: ProviderExecutors = defineProviderExecutors<JiraActionCo
         fetcher,
         providerMetadata: credential.metadata,
         deployment: "cloud",
+        transitFiles: context.transitFiles,
         signal: context.signal,
       };
     }
@@ -254,6 +255,7 @@ export const executors: ProviderExecutors = defineProviderExecutors<JiraActionCo
           apiBaseUrl: resolveJiraServerApiBaseUrl(credential.values, credential.metadata),
         },
         deployment: "server",
+        transitFiles: context.transitFiles,
         signal: context.signal,
       };
     }
@@ -519,6 +521,173 @@ async function addComment(input: Record<string, unknown>, context: JiraActionCon
   };
 }
 
+function resolveJiraServerInstanceScope(providerMetadata: Record<string, unknown> | undefined) {
+  const apiBaseUrl = resolveJiraApiBaseUrl(providerMetadata);
+  const apiBase = new URL(apiBaseUrl);
+  const instancePrefix = apiBase.pathname.replace(/\/rest\/api\/(?:2|3|latest)$/u, "");
+  return {
+    origin: apiBase.origin,
+    baseUrl: `${apiBase.origin}${instancePrefix}/`,
+    expectedPrefix: instancePrefix ? `${instancePrefix}/` : "/",
+  };
+}
+
+function resolveJiraServerAttachmentContentUrl(
+  providerMetadata: Record<string, unknown> | undefined,
+  rawContentUrl: string,
+): string {
+  const scope = resolveJiraServerInstanceScope(providerMetadata);
+  const target = new URL(rawContentUrl, scope.baseUrl);
+  if (target.origin !== scope.origin || !target.pathname.startsWith(scope.expectedPrefix)) {
+    throw new ProviderRequestError(502, "Jira attachment content URL does not match the configured Jira instance.");
+  }
+  return target.toString();
+}
+
+async function downloadAttachment(input: Record<string, unknown>, context: JiraActionContext) {
+  const { transitFiles } = context;
+  if (!transitFiles) {
+    throw new ProviderRequestError(400, "Jira attachment downloads require transit file storage to be enabled.");
+  }
+  const attachmentId = requireString(input.attachmentId, "attachmentId");
+  let fileName = asOptionalString(input.fileName);
+  let mimeType = asOptionalString(input.mimeType);
+  let serverContentUrl: string | undefined;
+
+  if (context.deployment === "server" || !fileName || !mimeType) {
+    const metadata = await jiraJsonRequest<Record<string, unknown>>({
+      accessToken: context.accessToken,
+      fetcher: context.fetcher,
+      providerMetadata: context.providerMetadata,
+      path: `/attachment/${encodePathSegment(attachmentId)}`,
+      notFoundAsInvalidInput: true,
+      signal: context.signal,
+    });
+    fileName = fileName ?? asOptionalString(metadata.filename);
+    mimeType = mimeType ?? asOptionalString(metadata.mimeType);
+    serverContentUrl = asOptionalString(metadata.content);
+  }
+
+  let url: string;
+  if (context.deployment === "server") {
+    if (!serverContentUrl) {
+      throw new ProviderRequestError(502, "Jira attachment metadata is missing a content URL.");
+    }
+    url = resolveJiraServerAttachmentContentUrl(context.providerMetadata, serverContentUrl);
+  } else {
+    url = buildJiraUrl(context.providerMetadata, `/attachment/content/${encodePathSegment(attachmentId)}`);
+  }
+  return runProviderRequest({ label: "jira attachment", signal: context.signal }, async (signal) => {
+    const response = await context.fetcher(url, {
+      headers: {
+        "authorization": `Bearer ${context.accessToken}`,
+        "accept": "*/*",
+        "user-agent": providerUserAgent,
+      },
+      signal,
+    });
+    if (!response.ok) {
+      const payload = await readJsonValue(response);
+      throw mapJiraResponseError(response.status, payload, "execute", true);
+    }
+    const resolvedName = fileName ?? `attachment-${attachmentId}`;
+    const resolvedMimeType =
+      mimeType ?? asOptionalString(response.headers.get("content-type")) ?? "application/octet-stream";
+    return storeResponseInTransit(response, transitFiles, {
+      name: resolvedName,
+      mimeType: resolvedMimeType,
+      fieldName: resolvedName,
+      createError: (message) => new ProviderRequestError(413, message),
+      signal,
+    });
+  });
+}
+
+async function uploadAttachment(input: Record<string, unknown>, context: JiraActionContext) {
+  const issueIdOrKey = requireString(input.issueIdOrKey, "issueIdOrKey");
+  const hasFile = input.file !== undefined;
+  const fileUrl = asOptionalString(input.fileUrl);
+  if (hasFile === Boolean(fileUrl)) {
+    throw providerInputError("Provide exactly one of file or fileUrl");
+  }
+
+  let uploadFile: File;
+  let fileName = asOptionalString(input.fileName);
+  if (hasFile) {
+    const inputFile = await readTransitFileInput(input.file, context);
+    const resolvedName = fileName ?? inputFile.name;
+    const resolvedMimeType = asOptionalString(input.mimeType) ?? inputFile.mimeType;
+    fileName = resolvedName;
+    uploadFile =
+      resolvedName === inputFile.file.name && resolvedMimeType === inputFile.file.type
+        ? inputFile.file
+        : new File([inputFile.file], resolvedName, { type: resolvedMimeType });
+  } else {
+    const downloaded = await downloadUploadSource({
+      url: fileUrl!,
+      fetcher: context.fetcher,
+      fieldName: "fileUrl",
+      signal: context.signal,
+    });
+    const resolvedName = fileName ?? deriveFilenameFromUrl(fileUrl!) ?? "attachment";
+    const resolvedMimeType = asOptionalString(input.mimeType) ?? downloaded.contentType ?? "application/octet-stream";
+    fileName = resolvedName;
+    uploadFile = new File([Uint8Array.from(downloaded.bytes)], resolvedName, { type: resolvedMimeType });
+  }
+
+  const form = new FormData();
+  form.append("file", uploadFile, fileName);
+  const url = buildJiraUrl(context.providerMetadata, `/issue/${encodeURIComponent(issueIdOrKey)}/attachments`);
+
+  const payload = await runProviderRequest(
+    { label: "jira attachment upload", signal: context.signal },
+    async (signal) => {
+      const response = await context.fetcher(url, {
+        method: "POST",
+        headers: {
+          "authorization": `Bearer ${context.accessToken}`,
+          "accept": "application/json",
+          "x-atlassian-token": "no-check",
+          "user-agent": providerUserAgent,
+        },
+        body: form,
+        signal,
+      });
+      const data = await readJsonValue(response);
+      if (!response.ok) {
+        throw mapJiraResponseError(response.status, data, "execute", true);
+      }
+      return data;
+    },
+  );
+
+  const attachments = readRecordArray(payload).map((item) => normalizeAttachment(item));
+  return { attachments };
+}
+
+function normalizeAttachment(record: Record<string, unknown>) {
+  return compactObject({
+    id: asOptionalString(record.id) ?? "",
+    filename: asOptionalString(record.filename) ?? "",
+    mimeType: asOptionalString(record.mimeType) ?? "application/octet-stream",
+    size: asOptionalInteger(record.size) ?? 0,
+    content: asOptionalString(record.content) ?? "",
+    created: asOptionalString(record.created) ?? "",
+    raw: record,
+  });
+}
+
+function deriveFilenameFromUrl(rawUrl: string): string | undefined {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const segment = pathname.split("/").pop();
+    if (!segment) return undefined;
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
 function buildCommentBody(rawBody: unknown, textBody: string | undefined, deployment: JiraActionContext["deployment"]) {
   if (deployment === "server") {
     const text = rawBody !== undefined ? adfToPlainText(normalizeLooseRecord(rawBody, "body")) : (textBody ?? "");
@@ -541,11 +710,6 @@ async function jiraJsonRequest<T>(input: JiraRequestInput) {
 }
 
 async function jiraJsonValueRequest(input: JiraRequestInput): Promise<unknown> {
-  const response = await jiraRequest(input);
-  return readJsonValue(response);
-}
-
-async function jiraRequest(input: JiraRequestInput) {
   const url = buildJiraUrl(input.providerMetadata, input.path, input.query);
   const method = input.method ?? (input.body ? "POST" : "GET");
   const headers: Record<string, string> = {
@@ -556,25 +720,25 @@ async function jiraRequest(input: JiraRequestInput) {
     headers["content-type"] = "application/json";
   }
 
-  const response = await input.fetcher(url, {
-    method,
-    headers,
-    ...(input.body ? { body: JSON.stringify(input.body) } : {}),
-    signal: input.signal,
-  });
-
-  if (!response.ok) {
+  return runProviderRequest({ label: "jira", signal: input.signal }, async (signal) => {
+    const response = await input.fetcher(url, {
+      method,
+      headers,
+      body: input.body ? JSON.stringify(input.body) : undefined,
+      signal,
+    });
     const payload = await readJsonValue(response);
-    throw mapJiraResponseError(response.status, payload, "execute", Boolean(input.notFoundAsInvalidInput));
-  }
-
-  return response;
+    if (!response.ok) {
+      throw mapJiraResponseError(response.status, payload, "execute", Boolean(input.notFoundAsInvalidInput));
+    }
+    return payload;
+  });
 }
 
 function buildAuthorizationHeaders(accessToken: string) {
   return {
-    authorization: `Bearer ${accessToken}`,
-    accept: "application/json",
+    "authorization": `Bearer ${accessToken}`,
+    "accept": "application/json",
     "user-agent": providerUserAgent,
   };
 }
@@ -637,7 +801,7 @@ export function normalizeJiraServerApiBaseUrl(
   }
   const url = assertPublicHttpUrl(instanceUrl, {
     fieldName: "baseUrl",
-    createError: (message) => new ProviderRequestError(400, message),
+    createError: providerInputError,
     allowPrivateNetwork,
   });
   if (url.username || url.password) {
@@ -683,9 +847,6 @@ function readAccessibleResources(payload: unknown) {
     }
     requireNonEmptyString(record.id, "jira accessible resource id");
     requireNonEmptyString(record.url, "jira accessible resource URL");
-    if (!optionalStringArray(record.scopes)) {
-      throw new ProviderRequestError(502, "jira accessible resource scopes must be an array of strings");
-    }
     return record as JiraAccessibleResource;
   });
 }
@@ -694,10 +855,6 @@ function pickPrimaryResource(resources: JiraAccessibleResource[]) {
   const candidates: JiraAccessibleResource[] = [];
 
   for (const resource of resources) {
-    const scopes = readScopeArray(resource.scopes);
-    if (!scopes.includes("read:jira-work") && !scopes.includes("write:jira-work")) {
-      continue;
-    }
     if (!asOptionalString(resource.id) || !asOptionalString(resource.url)) {
       continue;
     }
@@ -959,7 +1116,8 @@ function appendAdfText(value: unknown, parts: string[]): void {
 
   const type = asOptionalString(record.type);
   if (type === "text") {
-    const text = asOptionalString(record.text);
+    // Keep edge whitespace: adjacent text nodes split where marks change, so trimming them joins words.
+    const text = optionalRawString(record.text);
     if (text) {
       parts.push(text);
     }
@@ -1045,7 +1203,7 @@ function mapJiraResponseError(
   const message = readJiraErrorMessage(payload);
 
   if (status === 400) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
   if (status === 401) {
     return new ProviderRequestError(phase === "auth" ? 400 : 401, message);
@@ -1057,7 +1215,7 @@ function mapJiraResponseError(
     return new ProviderRequestError(502, message, 403);
   }
   if (status === 404 && notFoundAsInvalidInput) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
   if (status === 429) {
     return new ProviderRequestError(429, message);
@@ -1179,3 +1337,5 @@ function trimLeadingSlash(value: string) {
   }
   return value.slice(index);
 }
+
+export const triggers: readonly IntegrationDefinition[] = [jiraIssueEvents];

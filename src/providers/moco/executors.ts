@@ -4,7 +4,7 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -15,12 +15,14 @@ import {
   optionalString,
   rawStringOrNull,
 } from "../../core/cast.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineProviderExecutors,
-  defineProviderProxy,
   ProviderRequestError,
   providerUserAgent,
-  requireApiKeyCredential,
+  providerInputError,
+  providerResponseError,
 } from "../provider-runtime.ts";
 
 type MocoRequestPhase = "validate" | "execute";
@@ -61,10 +63,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
     );
   },
   auth: { type: "api_key_authorization", prefix: "Token token=" },
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-    if (!headers.has("content-type")) headers.set("content-type", "application/json");
-  },
+  defaultHeaders: { "accept": "application/json", "content-type": "application/json" },
 });
 
 const mocoValidationPath = "/session";
@@ -137,7 +136,6 @@ async function validateMocoCredential(
       accountId: `moco:${account}:user:${userId}`,
       displayName: `MOCO ${account}`,
     },
-    grantedScopes: [],
     metadata: compactObject({
       account,
       apiBaseUrl,
@@ -265,8 +263,8 @@ async function requestMocoJson(options: MocoRequestOptions): Promise<MocoJsonRes
 
 function mocoHeaders(apiKey: string): Record<string, string> {
   return {
-    accept: "application/json",
-    authorization: `Token token=${apiKey}`,
+    "accept": "application/json",
+    "authorization": `Token token=${apiKey}`,
     "content-type": "application/json",
     "user-agent": providerUserAgent,
   };
@@ -445,21 +443,21 @@ function mapMocoError(
 ): ProviderRequestError {
   const message = extractErrorMessage(payload) ?? (response.statusText || "MOCO request failed");
   if (phase === "validate" && (response.status === 401 || response.status === 403)) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
   if (phase === "execute" && (response.status === 401 || response.status === 403)) {
     return new ProviderRequestError(401, message);
   }
   if (response.status === 404 && notFoundAsInvalidInput) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
   if (response.status === 400 || response.status === 404 || response.status === 422) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
   if (response.status === 429) {
     return new ProviderRequestError(429, message);
   }
-  return new ProviderRequestError(502, message);
+  return providerResponseError(message);
 }
 
 async function readResponsePayload(response: Response): Promise<unknown> {

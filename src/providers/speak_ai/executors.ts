@@ -1,10 +1,10 @@
 import type { CredentialValidators, ProviderExecutors } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { sha256Hex } from "../../core/aws-sigv4.ts";
 import { compactObject, looseArray, optionalInteger, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
 import {
-  defineApiKeyProviderExecutors,
   providerInputError,
   ProviderRequestError,
   providerResponseError,
@@ -105,7 +105,6 @@ export const credentialValidators: CredentialValidators = {
     const token = await authenticate(input.apiKey, fetcher, "validate");
     return {
       profile: { accountId: token.email ?? "speak-ai-api-key", displayName: token.email ?? "Speak AI API Key" },
-      grantedScopes: [],
       metadata: { apiBaseUrl, validationEndpoint: "/auth/accessToken" },
     };
   },
@@ -158,7 +157,7 @@ function fetchToken(
     context.fetcher(path instanceof URL ? path : `${apiBaseUrl}${path}`, {
       method: init.method,
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
         "x-speakai-key": context.apiKey,

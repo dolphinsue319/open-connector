@@ -1,21 +1,21 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { optionalInteger, optionalRecord, optionalString, requiredString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   isAbortLikeError,
   providerInputError,
   providerUserAgent,
   ProviderRequestError,
+  defaultProviderRequestTimeoutMs,
 } from "../provider-runtime.ts";
 
 const service = "gumroad";
 const gumroadApiBaseUrl = "https://api.gumroad.com/v2";
 const gumroadValidationPath = "/user";
-const gumroadRequestTimeoutMs = 30_000;
 
 type GumroadPhase = "validate" | "execute";
 type GumroadMethod = "GET" | "PUT" | "POST";
@@ -149,11 +149,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: gumroadApiBaseUrl,
   auth: { type: "api_key_query_or_form_body", name: "access_token" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) {
-      headers.set("accept", "application/json");
-    }
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -175,7 +171,6 @@ export const credentialValidators: CredentialValidators = {
       profile: {
         displayName: label,
       },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl: gumroadApiBaseUrl,
         validationEndpoint: gumroadValidationPath,
@@ -204,7 +199,7 @@ async function requestGumroad(input: {
     ...input.params,
   });
   const headers: Record<string, string> = {
-    accept: "application/json",
+    "accept": "application/json",
     "user-agent": providerUserAgent,
   };
   const body = input.method === "GET" ? undefined : params.toString();
@@ -217,7 +212,7 @@ async function requestGumroad(input: {
     headers["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8";
   }
 
-  const timeoutSignal = AbortSignal.timeout(gumroadRequestTimeoutMs);
+  const timeoutSignal = AbortSignal.timeout(defaultProviderRequestTimeoutMs);
   const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
 
   try {

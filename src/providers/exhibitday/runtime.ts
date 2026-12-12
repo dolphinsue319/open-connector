@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -44,7 +44,6 @@ export async function validateCredential(
   await requestJson("/references/event_participation_types", "GET", {}, { apiKey, fetcher, signal }, "validate");
   return {
     profile: { displayName: "ExhibitDay Workspace" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: exhibitdayApiBaseUrl },
   };
 }
@@ -139,8 +138,8 @@ async function requestJson(
   return runProviderRequest({ label: "ExhibitDay", signal: context.signal }, async (signal) => {
     const url = new URL(`${exhibitdayApiBaseUrl}${path}`);
     const headers = new Headers({
-      accept: "application/json",
-      api_key: context.apiKey,
+      "accept": "application/json",
+      "api_key": context.apiKey,
       "user-agent": providerUserAgent,
     });
     let body: string | undefined;

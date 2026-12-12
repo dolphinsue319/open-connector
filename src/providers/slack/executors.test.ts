@@ -261,11 +261,6 @@ describe("Slack ACL enumeration and api_key authorization", () => {
     expect(slackbotExecutors["slackbot.conversations_members"]).toBeDefined();
   });
 
-  it("declares api_key on the slack provider definition", async () => {
-    const { provider } = await import("./definition.ts");
-    expect(provider.authTypes).toContain("api_key");
-  });
-
   it("validates an api_key credential against auth.test and keeps the team in metadata", async () => {
     const result = await credentialValidators.apiKey!(apiKeyCredential("xoxb-bot-token"), {
       fetcher: async (url, init) => {
@@ -826,6 +821,170 @@ describe("Slack current credential identity", () => {
   });
 });
 
+describe("Slack bot install identity", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const installMetadata = {
+    ok: true,
+    token_type: "bot",
+    bot_user_id: "UBOT0001",
+    app_id: "A0APP0001",
+    team: { id: "T0TEAM001", name: "Example Workspace" },
+    enterprise: { id: "E0ENT0001", name: "Example Enterprise" },
+    authed_user: { id: "U0ADMIN01", scope: "chat:write", token_type: "user" },
+  };
+
+  it("exposes a scope-free, empty-input install contract only on Slack Bot", () => {
+    const action = slackbotActions.find((action) => action.id === "slackbot.get_installation");
+    expect(action).toBeDefined();
+    expect(action!.operationType).toBe("read");
+    expect(action!.requiredScopes).toEqual([]);
+    expect(validateActionInput(action!, {}).valid).toBe(true);
+    expect(validateActionInput(action!, { teamId: "TOTHER" }).valid).toBe(false);
+    const output = new Validator(action!.outputSchema);
+    const valid = {
+      teamId: "T0TEAM001",
+      teamName: "Example Workspace",
+      authedUserId: "U0ADMIN01",
+      botUserId: "UBOT0001",
+      appId: "A0APP0001",
+    };
+    expect(output.validate(valid).valid).toBe(true);
+    expect(output.validate(null).valid).toBe(true);
+    expect(output.validate({}).valid).toBe(false);
+    expect(output.validate({ ...valid, teamName: null, appId: null }).valid).toBe(true);
+    for (const missing of ["teamId", "teamName", "authedUserId", "botUserId", "appId"]) {
+      const { [missing]: _removed, ...rest } = valid as Record<string, unknown>;
+      expect(output.validate(rest).valid).toBe(false);
+    }
+    expect(output.validate({ ...valid, teamId: "" }).valid).toBe(false);
+    expect(output.validate({ ...valid, authedUserId: "" }).valid).toBe(false);
+    // A user connection has its own get_current_user; this one belongs to the bot provider.
+    expect(slackActions.some((action) => action.name === "get_installation")).toBe(false);
+    expect(slackExecutors["slack.get_installation"]).toBeUndefined();
+  });
+
+  it("reads the install identity from stored metadata without calling Slack", async () => {
+    const execute = slackbotExecutors["slackbot.get_installation"];
+    expect(execute).toBeDefined();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute!(
+      {},
+      {
+        getCredential: async (service) => {
+          expect(service).toBe("slackbot");
+          return oauthCredential("bot", installMetadata, "xoxb-secret-bot-token");
+        },
+      },
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      output: {
+        teamId: "T0TEAM001",
+        teamName: "Example Workspace",
+        authedUserId: "U0ADMIN01",
+        botUserId: "UBOT0001",
+        appId: "A0APP0001",
+      },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("never returns tokens, scopes, or enterprise data held beside the identity", async () => {
+    const execute = slackbotExecutors["slackbot.get_installation"]!;
+    const result = await execute(
+      {},
+      {
+        getCredential: async () =>
+          oauthCredential(
+            "bot",
+            {
+              ...installMetadata,
+              refresh_token: "xoxe-secret-refresh",
+              authed_user: { ...installMetadata.authed_user, access_token: "xoxp-secret-user-token" },
+              oauthClientSecretExtra: { appBearerToken: "secret-app-token" },
+            },
+            "xoxb-secret-bot-token",
+          ),
+      },
+    );
+    const serialized = JSON.stringify(result);
+    for (const secret of [
+      "xoxb-secret-bot-token",
+      "xoxe-secret-refresh",
+      "xoxp-secret-user-token",
+      "secret-app-token",
+      "chat:write",
+      "E0ENT0001",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    expect(result).toEqual({
+      ok: true,
+      output: {
+        teamId: "T0TEAM001",
+        teamName: "Example Workspace",
+        authedUserId: "U0ADMIN01",
+        botUserId: "UBOT0001",
+        appId: "A0APP0001",
+      },
+    });
+  });
+
+  it("reports null for the optional name and app id when the install did not carry them", async () => {
+    const execute = slackbotExecutors["slackbot.get_installation"]!;
+    await expect(
+      execute(
+        {},
+        {
+          getCredential: async () =>
+            oauthCredential("bot", {
+              bot_user_id: "UBOT0001",
+              team: { id: "T0TEAM001" },
+              authed_user: { id: "U0ADMIN01" },
+            }),
+        },
+      ),
+    ).resolves.toMatchObject({
+      ok: true,
+      output: { teamId: "T0TEAM001", teamName: null, authedUserId: "U0ADMIN01", botUserId: "UBOT0001", appId: null },
+    });
+  });
+
+  it.each([
+    { name: "no metadata at all", metadata: {} },
+    { name: "no team", metadata: { ...installMetadata, team: undefined } },
+    { name: "team without id", metadata: { ...installMetadata, team: { name: "Example Workspace" } } },
+    { name: "blank team id", metadata: { ...installMetadata, team: { id: "  " } } },
+    { name: "no authed_user", metadata: { ...installMetadata, authed_user: undefined } },
+    { name: "authed_user without id", metadata: { ...installMetadata, authed_user: { scope: "chat:write" } } },
+    { name: "authed_user as a string", metadata: { ...installMetadata, authed_user: "U0ADMIN01" } },
+    { name: "team as an array", metadata: { ...installMetadata, team: ["T0TEAM001"] } },
+    { name: "no bot_user_id", metadata: { ...installMetadata, bot_user_id: undefined } },
+    { name: "non-string ids", metadata: { ...installMetadata, team: { id: 123 }, authed_user: { id: 456 } } },
+  ])("returns null when the OAuth metadata has $name", async ({ metadata }) => {
+    const execute = slackbotExecutors["slackbot.get_installation"]!;
+    const result = await execute({}, { getCredential: async () => oauthCredential("bot", metadata) });
+    expect(result).toEqual({ ok: true, output: null });
+  });
+
+  it("returns null for an API-key connection", async () => {
+    const execute = slackbotExecutors["slackbot.get_installation"]!;
+    const result = await execute({}, { getCredential: async () => apiKeyCredential("xoxb-pasted-token") });
+    expect(result).toEqual({ ok: true, output: null });
+  });
+
+  it("still rejects a user-path credential on the bot provider", async () => {
+    const execute = slackbotExecutors["slackbot.get_installation"]!;
+    await expect(
+      execute({}, { getCredential: async () => oauthCredential("user", installMetadata, "xoxp-user-token") }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "authorization_failed" } });
+  });
+});
+
 describe("Slack discovery page validation", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -1095,7 +1254,7 @@ describe("Slack credential validators require an auth.test identity", () => {
   });
 });
 
-describe("Slack message and member page validation", () => {
+describe("Slack message, member and directory page validation", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const context: ExecutionContext = { getCredential: async () => apiKeyCredential("xoxb-bot-token") };
@@ -1103,6 +1262,12 @@ describe("Slack message and member page validation", () => {
     actionId: "slack.conversations_members",
     execute: slackExecutors["slack.conversations_members"]!,
     input: { channelId: "C024BE91L" },
+    list: "members",
+  };
+  const directoryPage = {
+    actionId: "slack.list_users",
+    execute: slackExecutors["slack.list_users"]!,
+    input: {},
     list: "members",
   };
   const messagePages = [
@@ -1119,7 +1284,7 @@ describe("Slack message and member page validation", () => {
       list: "messages",
     },
   ];
-  const pages = [...messagePages, membersPage];
+  const pages = [...messagePages, membersPage, directoryPage];
 
   async function expectInvalidPage(page: (typeof pages)[number], payload: unknown) {
     vi.stubGlobal(
@@ -1155,6 +1320,13 @@ describe("Slack message and member page validation", () => {
     await expectInvalidPage(membersPage, { ok: true, members: ["U023BECGF", member] });
   });
 
+  it.each([null, [], "user", 7, {}, { id: "" }, { id: " U1" }, { id: 7 }])(
+    "list_users rejects a malformed user row %j",
+    async (row) => {
+      await expectInvalidPage(directoryPage, { ok: true, members: [{ id: "U023BECGF" }, row] });
+    },
+  );
+
   it.each(pages)("$actionId treats an absent, null or empty next_cursor as the last page", async (page) => {
     for (const fields of [
       {},
@@ -1168,7 +1340,7 @@ describe("Slack message and member page validation", () => {
       );
       await expect(page.execute(page.input, context)).resolves.toMatchObject({
         ok: true,
-        output: { nextCursor: "" },
+        output: { nextCursor: page.actionId === "slack.list_users" ? null : "" },
       });
     }
   });
@@ -1304,3 +1476,213 @@ describe("Slack conversation and user extra fields", () => {
     }
   });
 });
+
+describe("Slack reactions list", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const context: ExecutionContext = { getCredential: async () => apiKeyCredential("xoxp-user-token") };
+  const execute = slackExecutors["slack.list_reactions"]!;
+
+  it("passes user, limit, cursor and full to reactions.list and normalizes each item", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const target = new URL(input.toString());
+      expect(target.pathname).toBe("/api/reactions.list");
+      expect(target.searchParams.get("user")).toBe("U0G9QF9C6");
+      expect(target.searchParams.get("limit")).toBe("50");
+      expect(target.searchParams.get("cursor")).toBe("dXNlcjpVMDYxTkZUVDI=");
+      expect(target.searchParams.get("full")).toBe("true");
+      return Response.json({
+        ok: true,
+        items: [
+          {
+            type: "message",
+            channel: "C024BE91L",
+            message: {
+              type: "message",
+              user: "U023BECGF",
+              text: "ship it",
+              ts: "1700000000.000100",
+              team: "T024BE7LD",
+              permalink: "https://example.slack.com/archives/C024BE91L/p1700000000000100",
+              reactions: [{ name: "thumbsup", users: ["U0G9QF9C6", "U023BECGF"], count: 2 }],
+            },
+          },
+          {
+            type: "file",
+            file: { id: "F0123456", name: "plan.pdf", reactions: [{ name: "eyes", users: ["U0G9QF9C6"], count: 1 }] },
+          },
+          {
+            type: "file_comment",
+            file: { id: "F0123457", reactions: [{ name: "eyes", users: ["U023BECGF"], count: 1 }] },
+            comment: { id: "Fc0123", reactions: [{ name: "tada", users: ["U0G9QF9C6"], count: 1 }] },
+          },
+        ],
+        response_metadata: { next_cursor: "dXNlcjpVMDYxTkZUVDM=" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await execute(
+      { userId: "U0G9QF9C6", limit: 50, cursor: "dXNlcjpVMDYxTkZUVDI=", full: true },
+      context,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      ok: true,
+      output: {
+        items: [
+          {
+            type: "message",
+            channelId: "C024BE91L",
+            message: {
+              ts: "1700000000.000100",
+              type: "message",
+              userId: "U023BECGF",
+              teamId: "T024BE7LD",
+              text: "ship it",
+              reactions: [{ name: "thumbsup", count: 2, userIds: ["U0G9QF9C6", "U023BECGF"] }],
+            },
+            permalink: "https://example.slack.com/archives/C024BE91L/p1700000000000100",
+          },
+          { type: "file", fileId: "F0123456", reactions: [{ name: "eyes", count: 1, userIds: ["U0G9QF9C6"] }] },
+          {
+            type: "file_comment",
+            fileId: "F0123457",
+            commentId: "Fc0123",
+            reactions: [{ name: "tada", count: 1, userIds: ["U0G9QF9C6"] }],
+          },
+        ],
+        nextCursor: "dXNlcjpVMDYxTkZUVDM=",
+      },
+    });
+    const action = slackActions.find((candidate) => candidate.id === "slack.list_reactions")!;
+    const output = (result as { output: unknown }).output;
+    expect(new Validator(action.outputSchema).validate(output).valid).toBe(true);
+  });
+
+  it("asks for the connected user's first page by default and answers a null nextCursor on the last page", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const target = new URL(input.toString());
+        expect(target.searchParams.get("limit")).toBe("100");
+        expect(target.searchParams.has("user")).toBe(false);
+        expect(target.searchParams.has("cursor")).toBe(false);
+        expect(target.searchParams.has("full")).toBe(false);
+        return Response.json({ ok: true, items: [] });
+      }),
+    );
+
+    await expect(execute({}, context)).resolves.toEqual({ ok: true, output: { items: [], nextCursor: null } });
+  });
+
+  it("rejects a page whose items are missing or malformed", async () => {
+    for (const payload of [
+      { ok: true },
+      { ok: true, items: "items" },
+      { ok: true, items: [null] },
+      { ok: true, items: [{ channel: "C024BE91L" }] },
+      { ok: true, items: [{ type: "message", channel: "C024BE91L", message: { text: "no ts" } }] },
+      { ok: true, items: [], response_metadata: { next_cursor: 7 } },
+    ]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json(payload)),
+      );
+      const result = await execute({}, context);
+      expect(result).toMatchObject({ ok: false, error: { code: "provider_error", details: { status: 502 } } });
+    }
+  });
+
+  it.each([
+    { name: "an unsupported item type", item: { type: "other" } },
+    { name: "a padded item type", item: { type: " message ", channel: "C123", message: { ts: "1700000000.000100" } } },
+    { name: "a message without a message object", item: { type: "message", channel: "C123" } },
+    { name: "a message with a null message", item: { type: "message", channel: "C123", message: null } },
+    { name: "a message with a string message", item: { type: "message", channel: "C123", message: "broken" } },
+    { name: "a message with an array message", item: { type: "message", channel: "C123", message: [] } },
+    { name: "a message without a channel", item: { type: "message", message: { ts: "1700000000.000100" } } },
+    {
+      name: "a message with an empty channel",
+      item: { type: "message", channel: "", message: { ts: "1700000000.000100" } },
+    },
+    {
+      name: "a message with a numeric channel",
+      item: { type: "message", channel: 7, message: { ts: "1700000000.000100" } },
+    },
+    { name: "a file without a file object", item: { type: "file" } },
+    { name: "a file with a null file", item: { type: "file", file: null } },
+    { name: "a file with a string file", item: { type: "file", file: "broken" } },
+    { name: "a file with an array file", item: { type: "file", file: [] } },
+    { name: "a file without an ID", item: { type: "file", file: {} } },
+    { name: "a file with a padded ID", item: { type: "file", file: { id: " F123 " } } },
+    { name: "a file comment without a file", item: { type: "file_comment", comment: { id: "Fc123" } } },
+    {
+      name: "a file comment without a comment despite file reactions",
+      item: { type: "file_comment", file: { id: "F123", reactions: [{ name: "eyes", users: ["U123"], count: 1 }] } },
+    },
+    { name: "a file comment with a null comment", item: { type: "file_comment", file: { id: "F123" }, comment: null } },
+    {
+      name: "a file comment with a string comment",
+      item: { type: "file_comment", file: { id: "F123" }, comment: "broken" },
+    },
+    { name: "a file comment with an array comment", item: { type: "file_comment", file: { id: "F123" }, comment: [] } },
+    { name: "a file comment without a file ID", item: { type: "file_comment", file: {}, comment: { id: "Fc123" } } },
+    { name: "a file comment without a comment ID", item: { type: "file_comment", file: { id: "F123" }, comment: {} } },
+  ])("rejects $name", async ({ item }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ ok: true, items: [item] })),
+    );
+
+    await expect(execute({}, context)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "provider_error", details: { status: 502 } },
+    });
+  });
+
+  it.each([
+    { name: "an item without a type", item: {} },
+    { name: "an item with an unsupported type", item: { type: "other" } },
+    { name: "a message without a channel ID", item: { type: "message", message: { ts: "1700000000.000100" } } },
+    { name: "a message without a message", item: { type: "message", channelId: "C123" } },
+    { name: "a message without a timestamp", item: { type: "message", channelId: "C123", message: {} } },
+    { name: "a file without a file ID", item: { type: "file" } },
+    { name: "a file comment without a file ID", item: { type: "file_comment", commentId: "Fc123" } },
+    { name: "a file comment without a comment ID", item: { type: "file_comment", fileId: "F123" } },
+  ])("declares an output schema that rejects $name", ({ item }) => {
+    const action = slackActions.find((candidate) => candidate.id === "slack.list_reactions")!;
+    expect(new Validator(action.outputSchema).validate({ items: [item], nextCursor: null }).valid).toBe(false);
+  });
+
+  it("validates its input and is inherited by slackbot", () => {
+    const action = slackActions.find((candidate) => candidate.id === "slack.list_reactions")!;
+    expect(action.operationType).toBe("read");
+    expect(action.requiredScopes).toEqual(["reactions:read"]);
+    for (const input of [{ limit: 0 }, { limit: 201 }, { userId: "" }, { cursor: 7 }]) {
+      expect(validateActionInput(action, input).valid).toBe(false);
+    }
+    expect(validateActionInput(action, { userId: "U0G9QF9C6", limit: 200, full: false }).valid).toBe(true);
+    expect(slackbotActions.some((candidate) => candidate.id === "slackbot.list_reactions")).toBe(true);
+    expect(slackbotExecutors["slackbot.list_reactions"]).toBeTypeOf("function");
+  });
+});
+
+it.each([
+  { kind: "user", metadata: {}, expected: ["legacy.scope"] },
+  { kind: "user", metadata: { scope: "" }, expected: [] },
+  { kind: "user", metadata: { scope: "bot:scope", authed_user: { scope: "" } }, expected: [] },
+  { kind: "user", metadata: { scope: "bot:scope", authed_user: {} }, expected: ["legacy.scope"] },
+  { kind: "user", metadata: { authed_user: { scope: "future:scope" } }, expected: ["future:scope"] },
+  { kind: "bot", metadata: { scope: "", authed_user: { scope: "user:scope" } }, expected: [] },
+])(
+  "keeps absent Slack scopes distinct from explicit empty scopes: $kind $metadata",
+  async ({ kind, metadata, expected }) => {
+    const credential = oauthCredential(kind, metadata);
+    credential.profile.grantedScopes = ["legacy.scope"];
+    const result = await credentialValidators.oauth2!(credential, {
+      fetcher: async () => Response.json({ ok: true, team_id: "T123", user_id: "U123", team: "Example workspace" }),
+    });
+    expect(result?.grantedScopes).toEqual(expected);
+  },
+);

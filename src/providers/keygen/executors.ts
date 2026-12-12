@@ -4,16 +4,13 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  providerUserAgent,
-  ProviderRequestError,
-  requireApiKeyCredential,
-} from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerUserAgent, ProviderRequestError, providerInputError } from "../provider-runtime.ts";
 
 const keygenApiBaseUrl = "https://api.keygen.sh/v1/accounts";
 const keygenValidationPath = "/me";
@@ -402,9 +399,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
     return `${keygenApiBaseUrl}/${encodeURIComponent(account)}`;
   },
   auth: { type: "api_key_authorization", prefix: "Bearer " },
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/vnd.api+json");
-  },
+  defaultHeaders: { accept: "application/vnd.api+json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -433,7 +428,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: profileId ? `${account}:${profileId}` : account,
         displayName: name ?? email ?? account,
       },
-      grantedScopes: [],
       metadata: compactObject({
         account,
         apiBaseUrl: `${keygenApiBaseUrl}/${encodeURIComponent(account)}`,
@@ -674,7 +668,7 @@ function appendQueryValue(searchParams: URLSearchParams, key: string, value: unk
 
 function keygenHeaders(apiKey: string, options: { auth: boolean; hasBody: boolean }) {
   return {
-    accept: "application/vnd.api+json",
+    "accept": "application/vnd.api+json",
     "user-agent": providerUserAgent,
     ...(options.hasBody ? { "content-type": "application/vnd.api+json" } : {}),
     ...(options.auth ? { authorization: `Bearer ${apiKey}` } : {}),
@@ -702,7 +696,7 @@ function createKeygenError(response: Response, payload: unknown, phase: KeygenRe
   }
 
   if (phase === "validate" && (response.status === 401 || response.status === 403)) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
 
   if (phase === "execute" && usedAuth && (response.status === 401 || response.status === 403)) {
@@ -710,11 +704,11 @@ function createKeygenError(response: Response, payload: unknown, phase: KeygenRe
   }
 
   if (phase === "execute" && !usedAuth && (response.status === 401 || response.status === 403)) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
 
   if ([400, 404, 422].includes(response.status)) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
 
   return new ProviderRequestError(response.status || 500, message);
@@ -746,7 +740,7 @@ function buildListQuery(input: Record<string, unknown>) {
   const query: Record<string, unknown> = compactObject({
     "page[number]": input.pageNumber,
     "page[size]": input.pageSize,
-    include: input.include,
+    "include": input.include,
   });
 
   for (const [key, value] of Object.entries(filter ?? {})) {
@@ -758,7 +752,7 @@ function buildListQuery(input: Record<string, unknown>) {
 
 function buildRelationshipListQuery(input: Record<string, unknown>) {
   return compactObject({
-    limit: input.limit,
+    "limit": input.limit,
     "page[size]": input.pageSize,
     "page[cursor]": input.pageCursor,
   });

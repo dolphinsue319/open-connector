@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, looseArray, optionalRecord, optionalString } from "../../core/cast.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
@@ -58,7 +59,6 @@ export async function validatePeecCredential(
   }
   return {
     profile: { accountId: "api_key", displayName: accountLabel ?? "Peec AI API Key" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: peecApiBaseUrl, validationEndpoint },
   };
 }
@@ -99,7 +99,7 @@ async function requestJson(path: string, request: RequestInput, context: ApiKeyP
     for (const [key, value] of Object.entries(request.query ?? {}))
       if (value !== undefined) url.searchParams.set(key, String(value));
     const headers = new Headers({
-      accept: "application/json",
+      "accept": "application/json",
       "user-agent": providerUserAgent,
       "x-api-key": context.apiKey,
     });

@@ -4,17 +4,17 @@ import type {
   ExecutionContext,
   ProviderExecutors,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, looseArray, optionalRecord, optionalString } from "../../core/cast.ts";
+import { requireCustomCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
 import {
-  defineProviderExecutors,
   providerInputError,
   ProviderRequestError,
   providerResponseError,
   providerUserAgent,
   readProviderJsonBody,
-  requireCustomCredential,
   requiredInputString,
   requiredResponseRecord,
   runProviderRequest,
@@ -97,7 +97,6 @@ export const credentialValidators: CredentialValidators = {
     await token(value, fetcher, signal, true);
     return {
       profile: { accountId: value.clientId, displayName: `Bitwarden Organization (${value.region.toUpperCase()})` },
-      grantedScopes: ["api.organization"],
       metadata: { region: value.region, apiBaseUrl: regions[value.region].api },
     };
   },
@@ -154,7 +153,7 @@ async function token(
     fetcher(`${regions[value.region].identity}/connect/token`, {
       method: "POST",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/x-www-form-urlencoded",
         "user-agent": providerUserAgent,
       },
@@ -182,7 +181,11 @@ async function request(path: string, operation: string, context: Context, query:
   for (const [key, value] of Object.entries(query)) if (value != null) url.searchParams.set(key, String(value));
   const response = await runProviderRequest({ signal: context.signal, label: `Bitwarden ${operation}` }, (signal) =>
     context.fetcher(url, {
-      headers: { accept: "application/json", authorization: `Bearer ${accessToken}`, "user-agent": providerUserAgent },
+      headers: {
+        "accept": "application/json",
+        "authorization": `Bearer ${accessToken}`,
+        "user-agent": providerUserAgent,
+      },
       signal,
     }),
   );

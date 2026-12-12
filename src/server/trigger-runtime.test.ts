@@ -1,6 +1,7 @@
-import type { IConnectionStore } from "../connection-service.ts";
+import type { IConnectionStore } from "../connection-store.ts";
 import type { ProviderHttpAttempt } from "../core/provider-http-dispatch.ts";
 import type { ProviderDefinition, ProviderProxyExecutor } from "../core/types.ts";
+import type { IntegrationReconcileContext } from "../triggers/common/integration.ts";
 import type { ConnectorProxyRequest } from "../triggers/common/proxy.ts";
 import type { ConnectApp } from "./connect-app.ts";
 
@@ -9,11 +10,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCatalogStore } from "../catalog-store.ts";
 import { ConnectionService } from "../connection-service.ts";
 import { ActionPolicyService } from "../core/action-policy.ts";
+import { withProviderNetworkPolicy } from "../core/provider-network-policy.ts";
+import { isPrivateNetworkAccessAllowed } from "../core/request.ts";
 import { provider as feishu } from "../providers/feishu_app_bot/definition.ts";
 import { provider as github } from "../providers/github/definition.ts";
 import { provider as gmail } from "../providers/gmail/definition.ts";
+import { provider as jira } from "../providers/jira/definition.ts";
 import { provider as linear } from "../providers/linear/definition.ts";
 import { ProviderLoader } from "../providers/provider-loader.ts";
+import { createProviderFetch } from "../providers/provider-runtime.ts";
+import { provider as zoom } from "../providers/zoom/definition.ts";
 import { TriggerRunner } from "../triggers/trigger-runner.ts";
 import { createConnectApp } from "./connect-app.ts";
 import { TransitFileService } from "./files/transit-files.ts";
@@ -48,8 +54,10 @@ beforeEach(async () => {
   useNativeProxy = false;
   denyProviderDispatch = false;
   dispatchAttempts = [];
-  const sources: ProviderDefinition[] = [github, gmail, linear, feishu];
+  const sources: ProviderDefinition[] = [github, gmail, linear, feishu, zoom, jira];
   const modulePaths: Record<string, string> = {
+    jira: "../providers/jira/executors.ts",
+    zoom: "../providers/zoom/executors.ts",
     github: "../providers/github/executors.ts",
     gmail: "../providers/gmail/executors.ts",
     linear: "../providers/linear/executors.ts",
@@ -84,6 +92,12 @@ beforeEach(async () => {
               },
             };
           else if (provider.service === "feishu_app_bot") data = { code: 0, data: {} };
+          else if (provider.service === "jira")
+            data = request.endpoint.startsWith("/project/")
+              ? { id: "100", key: "TEST" }
+              : request.endpoint === "/myself"
+                ? { accountId: "user" }
+                : { baseUrl: "https://test.atlassian.net" };
           else if (request.method === "GET")
             data = request.endpoint.endsWith("/hooks")
               ? hooks
@@ -131,6 +145,7 @@ beforeEach(async () => {
     blockedActions: ["*"],
     allowedProxies: [],
     allowedTriggers: [
+      "zoom.on_recording_ready",
       "github.on_repo_event",
       "gmail.on_message_received",
       "linear.on_issue_changed",
@@ -141,6 +156,7 @@ beforeEach(async () => {
   tokenId = created.record.id;
   fixtureProviderLoader = new ProviderLoader(modules);
   connector = await createConnectApp({
+    network: { allowPrivateNetwork: true },
     providerHttpDispatch: {
       beforeAttempt: (attempt) => {
         dispatchAttempts.push(attempt);
@@ -191,7 +207,7 @@ function request(
 ) {
   return connector.app.request(`/v1/providers/${service}/triggers/${trigger}/execute`, {
     method: "POST",
-    headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", "x-oo-connector-app-id": id },
+    headers: { "authorization": `Bearer ${bearer}`, "content-type": "application/json", "x-oo-connector-app-id": id },
     body: JSON.stringify(body),
   });
 }
@@ -209,6 +225,9 @@ describe("Trigger runtime HTTP boundary", () => {
     const sql = database.connectionStore;
     const store: IConnectionStore = {
       get: sql.get.bind(sql),
+      getById: sql.getById.bind(sql),
+      getRetirementGeneration: sql.getRetirementGeneration.bind(sql),
+      setIfCurrentGeneration: sql.setIfCurrentGeneration.bind(sql),
       set: sql.set.bind(sql),
       updateCredential: sql.updateCredential.bind(sql),
       delete: sql.delete.bind(sql),
@@ -290,7 +309,7 @@ describe("Trigger runtime HTTP boundary", () => {
         await connector.app.request("/v1/actions/github.get_current_user", {
           method: "POST",
           headers: {
-            authorization: `Bearer ${token}`,
+            "authorization": `Bearer ${token}`,
             "content-type": "application/json",
             "x-oo-connector-app-id": connectionId,
           },
@@ -302,7 +321,7 @@ describe("Trigger runtime HTTP boundary", () => {
       (
         await connector.app.request("/v1/proxy/github", {
           method: "POST",
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          headers: { "authorization": `Bearer ${token}`, "content-type": "application/json" },
           body: '{"method":"GET","endpoint":"/user"}',
         })
       ).status,
@@ -313,7 +332,7 @@ describe("Trigger runtime HTTP boundary", () => {
       {
         method: "POST",
         headers: {
-          authorization: `Bearer ${token}`,
+          "authorization": `Bearer ${token}`,
           "content-type": "application/json",
           "x-oo-connector-app-id": connectionId,
         },
@@ -332,6 +351,21 @@ describe("Trigger runtime HTTP boundary", () => {
     expect((await request(reconcile(), legacy.token)).status).toBe(403);
     expect((await request({ ...reconcile(), accessGrant: { allowedTriggers: ["*"] } })).status).toBe(400);
     expect((await request(reconcile(), "environment-token")).status).toBe(403);
+    expect(
+      (
+        await request(
+          {
+            operation: "sourceReference",
+            request: {
+              action: "get",
+              deploymentId: "deployment",
+              reference: { applicationId: "application", sourceId: "source" },
+            },
+          },
+          "environment-token",
+        )
+      ).status,
+    ).toBe(403);
     expect(calls).toEqual([]);
   });
 
@@ -385,6 +419,30 @@ describe("Trigger runtime HTTP boundary", () => {
     expect(hooks).toHaveLength(1);
   });
 
+  it("preserves pre-upgrade webhook URLs through reconciliation and cleanup", async () => {
+    const id = await subscription();
+    const record = (await database.triggerStore.getFlowTrigger(id))!;
+    const originalUrl = new URL(String((hooks[0]!.config as Record<string, unknown>).url));
+    expect(originalUrl.searchParams.get("connector_reference")).toBe(id);
+    originalUrl.searchParams.delete("connector_reference");
+    (hooks[0]!.config as Record<string, unknown>).url = originalUrl.href;
+    delete record.callbackReference;
+    const now = Date.now();
+    expect(await database.triggerStore.claimFlowTrigger(id, "upgrade-fixture", now, now + 60_000)).toBe(true);
+    expect(await database.triggerStore.saveFlowTrigger(record, "upgrade-fixture", now)).toBe(true);
+    await database.triggerStore.releaseFlowTrigger(id, "upgrade-fixture");
+
+    expect((await request(reconcile())).status).toBe(200);
+    expect(hooks).toHaveLength(1);
+    expect((hooks[0]!.config as Record<string, unknown>).url).toBe(originalUrl.href);
+    expect((await request(reconcile({ active: false, subscriptionId: id }))).status).toBe(200);
+    expect(hooks).toHaveLength(0);
+    await subscription();
+    const recreatedUrl = new URL(String((hooks[0]!.config as Record<string, unknown>).url));
+    expect(recreatedUrl.searchParams.get("connector_reference")).toBe(id);
+    expect(recreatedUrl.searchParams.get("connector_subscription")).not.toBe(record.callbackNonce);
+  });
+
   it("verifies nonce and signature, exposes opaque state, and retires old callbacks after recreation", async () => {
     const id = await subscription();
     const record = (await database.triggerStore.getFlowTrigger(id))!;
@@ -420,6 +478,23 @@ describe("Trigger runtime HTTP boundary", () => {
     expect((await (await request(receive)).json()).data.result).toMatchObject({ outcome: "respond", status: 404 });
   });
 
+  it("uses its runtime policy for private egress during background trigger cleanup", async () => {
+    const id = await subscription();
+    await database.runtimeTokenStore.revoke(tokenId);
+    const transport = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    const fetcher = createProviderFetch({ fetch: transport, allowPrivateNetwork: isPrivateNetworkAccessAllowed });
+    vi.spyOn(fixtureProviderLoader, "loadProxyExecutor").mockResolvedValue(async (_request, context) => {
+      await Promise.resolve();
+      const response = await fetcher("http://10.0.0.2/hooks/1", { signal: context.signal });
+      return { ok: true, response: { status: response.status, headers: {}, data: null } };
+    });
+    const maintenanceNow = Date.now() + 60_001;
+    vi.spyOn(Date, "now").mockReturnValue(maintenanceNow);
+    await withProviderNetworkPolicy({}, () => connector.triggerMaintenance.run());
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect((await database.triggerStore.getFlowTrigger(id))?.status).toBe("deleted");
+  });
+
   it("retains failed cleanup after revocation, allows same-account recovery, and supports explicit abandonment", async () => {
     const id = await subscription();
     failDelete = true;
@@ -443,6 +518,86 @@ describe("Trigger runtime HTTP boundary", () => {
     await database.connectionStore.delete("github", "work");
     expect((await database.triggerStore.getFlowTrigger(id))?.status).toBe("abandoned");
     expect(hooks).toHaveLength(1);
+  });
+
+  it("executes shared source initialization and preparation through the authenticated runtime endpoint", async () => {
+    const app = await database.connectionStore.set(
+      "feishu_app_bot",
+      "source",
+      credential("feishu-key", "cli_verified"),
+    );
+    const execute = (body: unknown) =>
+      request({ operation: "source", request: body }, token, app.id, "feishu_app_bot", "feishu_app_bot.on_event");
+    const created = await execute({
+      action: "initialize",
+      input: {
+        version: 1,
+        name: "Source",
+        teamId: null,
+        connectionId: app.id,
+        verificationToken: "verify",
+        encryptKey: "encrypt",
+        eventTypes: ["approval_instance"],
+        manageSubscriptions: true,
+      },
+    });
+    expect(created.status).toBe(200);
+    const result = (await created.json()) as { data: { source: { identity: string; state: Record<string, unknown> } } };
+    expect(result.data.source).toMatchObject({
+      identity: "cli_verified",
+      state: { projection: { ready: false, view: { appId: "cli_verified" } } },
+    });
+    const prepared = await execute({
+      action: "prepare",
+      source: { ...result.data.source, state: { verifiedAt: Date.now() } },
+      config: { eventTypes: ["approval_instance"], resource: { kind: "approval", id: "approval" } },
+    });
+    expect(prepared.status).toBe(200);
+    expect(await prepared.json()).toMatchObject({
+      data: { subscriptions: [{ key: '["approval","approval"]' }], source: { state: { projection: { ready: true } } } },
+    });
+    expect(
+      (await execute({ action: "initialize", input: { kind: "slack", version: 1, name: "Wrong provider" } })).status,
+    ).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("routes managed resources with their own config and persists state through cleanup", async () => {
+    const definitions = await fixtureProviderLoader.loadTriggerDefinitions("github");
+    const definition = definitions?.find((item) => item.snapshot.key === "github.on_repo_event");
+    if (!definition || !("receive" in definition)) throw new Error("Missing fixture integration");
+    const reconcileResource = vi.fn(async (context: IntegrationReconcileContext) => {
+      expect(context.config).toEqual({ projectId: "project", endpointUrl: callback });
+      expect(context.endpointUrl).toBe(callback);
+      if (!context.active) expect(context.state?.subscription).toEqual({ hookId: "managed" });
+      await context.state!.saveSubscription(context.active ? { hookId: "managed" } : {}, context.now);
+      return { outcome: "ready" as const };
+    });
+    vi.spyOn(fixtureProviderLoader, "loadTriggerDefinitions").mockResolvedValue([
+      { ...definition, resources: { reconcile: reconcileResource } },
+    ]);
+    const body = {
+      operation: "resource",
+      config: { projectId: "project", endpointUrl: callback },
+      active: true,
+      requestKey: "managed",
+    };
+    expect((await request(body, "environment-token")).status).toBe(403);
+    expect(reconcileResource).not.toHaveBeenCalled();
+    expect((await request(body)).status).toBe(200);
+    const [record] = await database.triggerStore.list();
+    expect(record).toMatchObject({
+      mode: "resource",
+      tokenId,
+      connectionId,
+      status: "active",
+      subscription: { hookId: "managed" },
+    });
+    await connector.triggerMaintenance.cancel(record!.id, new AbortController().signal);
+    expect((await database.triggerStore.getFlowTrigger(record!.id))?.status).toBe("deleted");
+    expect(reconcileResource).toHaveBeenCalledTimes(2);
+    expect(reconcileResource.mock.calls[1]![0].active).toBe(false);
+    expect(calls).toEqual([]);
   });
 
   it("shares Feishu resources per account and cleans only after the final owner's demand is released", async () => {
@@ -589,5 +744,287 @@ describe("Trigger runtime HTTP boundary", () => {
       key: "new-key",
       request: { method: "DELETE", endpoint: "/drive/v1/files/second-document/delete_subscribe" },
     });
+  });
+});
+
+it.each([
+  [[], 200],
+  [["cloud_recording:read:recording"], 200],
+  [["cloud_recording:read:recording:admin"], 200],
+])("runs Zoom source operations without relying on a scope snapshot: %j", async (scopes, status) => {
+  const connection = await database.connectionStore.set("zoom", "work", {
+    authType: "oauth2",
+    accessToken: "zoom-token",
+    tokenType: "Bearer",
+    profile: { accountId: "account", displayName: "Zoom", grantedScopes: scopes },
+    metadata: { providerAccountVerified: true },
+  });
+  const response = await request(
+    {
+      operation: "source",
+      request: {
+        action: "inspect",
+        source: {
+          identity: "account",
+          eventTypes: ["recording.completed"],
+          config: { accountId: "account", userId: "host" },
+          secrets: { signingSecret: "secret" },
+          state: {},
+        },
+      },
+    },
+    token,
+    connection.id,
+    "zoom",
+    "zoom.on_recording_ready",
+  );
+  expect(response.status, await response.clone().text()).toBe(status);
+  expect(calls).toHaveLength(0);
+});
+
+it("requires a persistent runtime token for shared source deliveries", async () => {
+  const runner = new TriggerRunner({
+    catalog: createCatalogStore([feishu]),
+    providerLoader: fixtureProviderLoader,
+    connections: new ConnectionService({
+      catalog: createCatalogStore([feishu]),
+      store: database.connectionStore,
+      providerLoader: fixtureProviderLoader,
+    }),
+    store: database.triggerStore,
+  });
+  await expect(
+    runner.run({
+      service: "feishu_app_bot",
+      triggerId: "feishu_app_bot.on_event",
+      policy: new ActionPolicyService().createSnapshot(),
+      signal: new AbortController().signal,
+      request: {
+        operation: "source",
+        request: {
+          action: "receive",
+          source: { identity: "app", eventTypes: [], config: {}, secrets: {}, state: {} },
+          headers: {},
+          rawBody: "e30=",
+          consumers: [],
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "trigger_owner_required" });
+});
+
+it.each([
+  [undefined, "app", true],
+  ["", "app", true],
+  [undefined, "different-app", false],
+  ["connection-secret", "different-app", true],
+])(
+  "uses a matching Jira client fallback without mixing OAuth applications: %s %s",
+  async (secret, configuredId, accepted) => {
+    const connection = await database.connectionStore.set("jira", "work", {
+      authType: "oauth2",
+      accessToken: "jira-token",
+      tokenType: "Bearer",
+      profile: { accountId: "jira:cloud:user", displayName: "Jira", grantedScopes: [] },
+      metadata: { providerAccountVerified: true, oauthClientConfig: { clientId: "app", clientSecret: secret } },
+    });
+    const catalog = createCatalogStore([jira]);
+    const getConfig = vi.fn(async () => ({
+      service: "jira",
+      clientId: configuredId,
+      clientSecret: "service-secret",
+      extra: {},
+      secretExtra: {},
+    }));
+    const runner = new TriggerRunner({
+      catalog,
+      providerLoader: fixtureProviderLoader,
+      store: database.triggerStore,
+      oauthClientConfigs: { getConfig },
+      connections: new ConnectionService({
+        catalog,
+        providerLoader: fixtureProviderLoader,
+        store: database.connectionStore,
+      }),
+    });
+    const result = runner.run({
+      service: "jira",
+      triggerId: "jira.on_issue_event",
+      connectionId: connection.id,
+      policy: new ActionPolicyService().createSnapshot(),
+      signal: new AbortController().signal,
+      request: {
+        operation: "source",
+        request: {
+          action: "initialize",
+          input: {
+            kind: "jira",
+            version: 1,
+            name: "Project",
+            connectionId: connection.id,
+            teamId: null,
+            project: "TEST",
+            eventTypes: ["jira:issue_created"],
+          },
+        },
+      },
+    });
+    if (accepted)
+      await expect(result).resolves.toMatchObject({ source: { config: { projectId: "100", cloudId: "cloud" } } });
+    else {
+      await expect(result).rejects.toMatchObject({ code: "trigger_connection_error" });
+      expect(calls).toHaveLength(0);
+    }
+    expect(getConfig).toHaveBeenCalledTimes(secret ? 0 : 1);
+  },
+);
+
+it("rejects case-insensitive duplicate headers in shared source requests", async () => {
+  const { readTriggerRequest } = await import("../triggers/request.ts");
+  const operation = {
+    operation: "source",
+    request: {
+      action: "receive",
+      source: { identity: "app", eventTypes: [], config: {}, secrets: {}, state: {} },
+      rawBody: "e30=",
+      consumers: [],
+      headers: { Authorization: "token" },
+    },
+  };
+  expect(() => readTriggerRequest(operation)).not.toThrow();
+  expect(() =>
+    readTriggerRequest({
+      ...operation,
+      request: { ...operation.request, headers: { Authorization: "token", authorization: "another" } },
+    }),
+  ).toThrow();
+});
+
+it.each([true, false])("resolves Source resources regardless of missing scope snapshots: active=%s", async (active) => {
+  const connection = await database.connectionStore.set("zoom", "work", {
+    authType: "oauth2",
+    accessToken: "zoom-token",
+    tokenType: "Bearer",
+    profile: { accountId: "account", displayName: "Zoom", grantedScopes: [] },
+    metadata: { providerAccountVerified: true },
+  });
+  const response = await request(
+    {
+      operation: "sourceReference",
+      request: {
+        action: "resource",
+        deploymentId: "deployment",
+        reference: { applicationId: "missing", sourceId: "missing" },
+        key: "resource",
+        active,
+      },
+    },
+    token,
+    connection.id,
+    "zoom",
+    "zoom.on_recording_ready",
+  );
+  expect(response.status, await response.clone().text()).toBe(404);
+  expect(calls).toHaveLength(0);
+});
+
+it.each(["app", "different-app"])(
+  "resolves later Box signing keys only from the same OAuth client: %s",
+  async (configuredId) => {
+    const { provider } = await import("../providers/box/definition.ts");
+    const native = await import("../providers/box/executors.ts");
+    const { boxItemEvent } = await import("../providers/box/trigger-on-item-event.ts");
+    let keys: unknown;
+    const loader = new ProviderLoader({
+      box: async () => ({
+        ...native,
+        triggers: [
+          {
+            ...boxItemEvent,
+            configOptions: async (context) => {
+              keys = context.connector.oauthClientConfig?.secretExtra;
+              return [];
+            },
+          },
+        ],
+      }),
+    });
+    const connection = await database.connectionStore.set("box", "work", {
+      authType: "oauth2",
+      accessToken: "token",
+      tokenType: "Bearer",
+      profile: { accountId: "account", displayName: "Box", grantedScopes: [] },
+      metadata: {
+        providerAccountVerified: true,
+        oauthClientConfig: { clientId: "app", clientSecret: "saved", secretExtra: {} },
+      },
+    });
+    const catalog = createCatalogStore([provider]);
+    const runner = new TriggerRunner({
+      catalog,
+      providerLoader: loader,
+      store: database.triggerStore,
+      connections: new ConnectionService({ catalog, providerLoader: loader, store: database.connectionStore }),
+      oauthClientConfigs: {
+        getConfig: async () => ({
+          service: "box",
+          clientId: configuredId,
+          clientSecret: "configured",
+          extra: {},
+          secretExtra: { primarySignatureKey: "key" },
+        }),
+      },
+    });
+    await runner.run({
+      service: "box",
+      triggerId: "box.on_item_event",
+      connectionId: connection.id,
+      policy: new ActionPolicyService().createSnapshot(),
+      signal: new AbortController().signal,
+      request: { operation: "options", field: "targetType", config: {} },
+    });
+    expect(keys).toEqual(configuredId === "app" ? { primarySignatureKey: "key" } : {});
+  },
+);
+
+it("forwards structured upstream errors from the proxy to trigger reconciliation", async () => {
+  const definitions = await fixtureProviderLoader.loadTriggerDefinitions("github");
+  const definition = definitions!.find((item) => item.snapshot.key === "github.on_repo_event")!;
+  vi.spyOn(fixtureProviderLoader, "loadProxyExecutor").mockResolvedValue(async () => ({
+    ok: false,
+    error: {
+      code: "invalid_input",
+      message: "verification failed",
+      details: { status: 422, details: { ErrorCode: 1364, Message: "verification failed" } },
+    },
+  }));
+  vi.spyOn(fixtureProviderLoader, "loadTriggerDefinitions").mockResolvedValue([
+    {
+      ...definition,
+      configOptions: async (context) => {
+        const result = await context.connector.execute({ method: "POST", endpoint: "/webhooks" });
+        expect(result).toEqual({ status: 422, data: { ErrorCode: 1364, Message: "verification failed" } });
+        return [];
+      },
+    },
+  ]);
+  const catalog = createCatalogStore([github]);
+  const runner = new TriggerRunner({
+    catalog,
+    providerLoader: fixtureProviderLoader,
+    store: database.triggerStore,
+    connections: new ConnectionService({
+      catalog,
+      providerLoader: fixtureProviderLoader,
+      store: database.connectionStore,
+    }),
+  });
+  await runner.run({
+    service: "github",
+    triggerId: "github.on_repo_event",
+    connectionId,
+    policy: new ActionPolicyService().createSnapshot(),
+    signal: new AbortController().signal,
+    request: { operation: "options", field: "events", config: {} },
   });
 });

@@ -8,7 +8,8 @@ export type AuthDefinition =
   | {
       type: "oauth2";
       scopes: string[];
-      optionalScopes?: string[];
+      supportsScopeSelection?: boolean;
+      requiredScopes?: string[];
       authorizationOptions?: OAuthAuthorizationOption[];
       clientFields?: CredentialField[];
       clientSetup?: OAuthClientSetup;
@@ -21,7 +22,6 @@ export interface OAuthAuthorizationOption {
   required: boolean;
   defaultSelected: boolean;
   risk: "standard" | "sensitive" | "destructive";
-  requires?: string[];
 }
 
 export type ProviderScenario =
@@ -88,6 +88,7 @@ export interface ProviderDefinition {
   displayName: string;
   description?: string;
   categories: string[];
+  categoryDisplayNames?: Record<string, string>;
   scenario?: ProviderScenario | "docs";
   authTypes: string[];
   auth: AuthDefinition[];
@@ -155,6 +156,7 @@ export interface SaasProviderConfig {
 }
 
 export interface OAuthConfig {
+  missingFields?: string[];
   oauthSource?: OAuthSource;
   service: string;
   configured: boolean;
@@ -437,7 +439,13 @@ export function filterProviders(providers: ProviderDefinition[], query: string):
   const normalized = query.trim().toLowerCase();
   if (!normalized) return providers;
   return providers.filter((provider) =>
-    [provider.displayName, provider.service, provider.categories.join(" "), provider.authTypes.join(" ")]
+    [
+      provider.displayName,
+      provider.service,
+      provider.categories.join(" "),
+      Object.values(provider.categoryDisplayNames ?? {}).join(" "),
+      provider.authTypes.join(" "),
+    ]
       .join(" ")
       .toLowerCase()
       .includes(normalized),

@@ -1,12 +1,12 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { objectArray, optionalRecord, optionalString, requiredRecord, requiredString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
 import {
   basicAuthorizationHeader,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   providerInputError,
   providerResponseError,
   providerUserAgent,
@@ -85,7 +85,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: id,
         displayName: optionalString(account.email)?.trim() || (id ? `Omise ${id}` : "Omise Account"),
       },
-      grantedScopes: [],
       metadata: { apiBaseUrl: baseUrl, validationEndpoint: "/account" },
     };
   },
@@ -122,8 +121,8 @@ async function request(
   const response = await context.fetcher(url, {
     method,
     headers: {
-      accept: "application/json",
-      authorization: basicAuthorizationHeader(`${context.apiKey}:`),
+      "accept": "application/json",
+      "authorization": basicAuthorizationHeader(`${context.apiKey}:`),
       "user-agent": providerUserAgent,
       "content-type": "application/x-www-form-urlencoded",
     },
@@ -144,7 +143,6 @@ async function request(
       response.status,
       optionalString(record?.message) ?? `Omise request failed with status ${response.status}`,
       payload,
-      optionalString(record?.code),
     );
   }
   return payload;

@@ -1,9 +1,9 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   isAbortLikeError,
   ProviderRequestError,
   providerUserAgent,
@@ -45,7 +45,7 @@ export const credentialValidators: CredentialValidators = {
       await requestNationalize(input.apiKey, new URLSearchParams({ name: "nguyen" }), fetcher, true, signal),
       "Nationalize credential validation",
     );
-    return { profile: { displayName: "Nationalize API Key" }, grantedScopes: [], metadata: { apiBaseUrl } };
+    return { profile: { displayName: "Nationalize API Key" }, metadata: { apiBaseUrl } };
   },
 };
 export const proxy: ProviderProxyExecutor = defineProviderProxy({
@@ -53,9 +53,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: apiBaseUrl,
   auth: { type: "api_key_query", name: "apikey" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 async function requestNationalize(
   apiKey: string,
@@ -69,7 +67,7 @@ async function requestNationalize(
   url.searchParams.set("apikey", apiKey);
   return runProviderRequest({ label: "Nationalize", signal: parentSignal }, async (signal) => {
     const response = await fetcher(url, {
-      headers: { accept: "application/json", "user-agent": providerUserAgent },
+      headers: { "accept": "application/json", "user-agent": providerUserAgent },
       signal,
     });
     let payload: unknown;

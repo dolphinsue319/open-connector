@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import {
   compactObject,
@@ -106,7 +107,6 @@ export async function validateTerminusAppCredential(
   normalizeList(payload, "projects");
   return {
     profile: { accountId: "terminus-app", displayName: "Terminus App API Key" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: terminusAppApiBaseUrl, validationEndpoint: "/v1/projects/" },
   };
 }
@@ -159,8 +159,8 @@ async function requestTerminusApp(input: RequestInput): Promise<unknown> {
     const response = await input.fetcher(url, {
       method: input.method ?? "GET",
       headers: {
-        accept: "application/json",
-        authorization: basicAuthorizationHeader(`${input.apiKey}:`),
+        "accept": "application/json",
+        "authorization": basicAuthorizationHeader(`${input.apiKey}:`),
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

@@ -1,5 +1,7 @@
 import type { AppLang } from "./i18n";
 import type {
+  MarketplaceState,
+  ProviderPreference,
   AppData,
   ConnectionRecord,
   OAuthConfig,
@@ -24,6 +26,7 @@ import {
   Moon,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Sun,
   TerminalSquare,
 } from "lucide-react";
@@ -37,6 +40,7 @@ import { normalizeGatewayUrl } from "./client-onboarding";
 import { persistLang, supportedLangs } from "./i18n";
 import { emptyData } from "./model";
 import { OAuthAppsPage } from "./oauth-apps-page";
+import { OAuthClientsPage } from "./oauth-clients-page";
 import { OverviewPage } from "./overview-page";
 import { ProvidersPage } from "./providers-page";
 import { ResourcesPage } from "./resources-page";
@@ -54,6 +58,7 @@ const navItems = [
   { path: "/overview", labelKey: "nav.overview", icon: Home },
   { path: "/providers", labelKey: "nav.providers", icon: Cable },
   { path: "/oauth-apps", labelKey: "nav.oauthApps", icon: Fingerprint },
+  { path: "/oauth-clients", labelKey: "nav.oauthClients", icon: ShieldCheck },
   { path: "/actions", labelKey: "nav.actions", icon: TerminalSquare },
   { path: "/runs", labelKey: "nav.runs", icon: Activity },
   { path: "/access", labelKey: "nav.access", icon: KeyRound },
@@ -129,6 +134,11 @@ export function nextAuthLoadState(state: AuthLoadState, session: AuthSession): A
   };
 }
 
+export interface CachedProviderCatalog {
+  locale: AppLang;
+  providers: ProviderDefinition[];
+}
+
 export interface RuntimeLoadResult {
   authSession: AuthSession;
   data: AppData;
@@ -138,12 +148,13 @@ export interface RuntimeLoadResult {
  * Loads dashboard state.
  *
  * The provider catalog is generated at build time and cannot change while the
- * server runs, so `cachedProviders` lets refreshes skip re-downloading it and
+ * server runs, so `cachedCatalog` lets same-language refreshes skip re-downloading it and
  * re-fetch only mutable data.
  */
 export async function loadRuntimeData(
   unlockToken: string,
-  cachedProviders?: ProviderDefinition[],
+  cachedCatalog?: CachedProviderCatalog,
+  locale: AppLang = "en",
 ): Promise<RuntimeLoadResult> {
   const authSession = await apiGet<AuthSession>("/api/auth/session", unlockToken);
   if (!authSession.authenticated) {
@@ -151,11 +162,11 @@ export async function loadRuntimeData(
   }
 
   const catalogRequest =
-    cachedProviders !== undefined
-      ? Promise.resolve(cachedProviders)
-      : apiGet<(ProviderDefinition & { setup: ProviderDefinition["auth"] })[]>("/api/providers").then((providers) =>
-          providers.map(({ setup, ...provider }) => ({ ...provider, auth: setup })),
-        );
+    cachedCatalog?.locale === locale
+      ? Promise.resolve(cachedCatalog.providers)
+      : apiGet<(ProviderDefinition & { setup: ProviderDefinition["auth"] })[]>(
+          `/api/providers?locale=${encodeURIComponent(locale)}`,
+        ).then((providers) => providers.map(({ setup, ...provider }) => ({ ...provider, auth: setup })));
 
   const [
     providers,
@@ -173,8 +184,8 @@ export async function loadRuntimeData(
     apiGet<RuntimeTokenSummary[]>("/api/runtime-tokens"),
     apiGet<RuntimePolicyState>("/api/runtime-policy"),
     apiGet<RunLogPage>("/api/runs"),
-    apiGet<import("./model").MarketplaceState>("/api/marketplace"),
-    apiGet<import("./model").ProviderPreference[]>("/api/provider-preferences"),
+    apiGet<MarketplaceState>("/api/marketplace"),
+    apiGet<ProviderPreference[]>("/api/provider-preferences"),
   ]);
 
   return {
@@ -195,6 +206,7 @@ export async function loadRuntimeData(
 
 export function App(): ReactNode {
   const t = useTranslate();
+  const locale = useLang() as AppLang;
   const { theme, setTheme } = useThemeMode();
   const [data, setData] = useState<AppData>(emptyData);
   const [authSession, setAuthSession] = useState<AuthSession>({
@@ -202,9 +214,8 @@ export function App(): ReactNode {
     authenticated: true,
   });
   const pendingUnlockToken = useRef("");
-  // Catalog is immutable while the server runs, so it is fetched once and
-  // reused across refreshes instead of being re-downloaded on every action.
-  const cachedProviders = useRef<ProviderDefinition[] | undefined>(undefined);
+  // Reuse immutable catalog metadata only for the language it was loaded in.
+  const cachedProviders = useRef<CachedProviderCatalog | undefined>(undefined);
   const [locked, setLocked] = useState(false);
   const [loading, setLoading] = useState(true);
   const [runtimeChecked, setRuntimeChecked] = useState(false);
@@ -223,10 +234,10 @@ export function App(): ReactNode {
     let cancelled = false;
     const requestUnlockToken = pendingUnlockToken.current;
     setLoading(true);
-    loadRuntimeData(requestUnlockToken, cachedProviders.current)
+    loadRuntimeData(requestUnlockToken, cachedProviders.current, locale)
       .then(({ authSession: session, data: nextData }) => {
         if (!cancelled) {
-          cachedProviders.current = session.authenticated ? nextData.providers : undefined;
+          cachedProviders.current = session.authenticated ? { locale, providers: nextData.providers } : undefined;
           const nextAuth = nextAuthLoadState(
             {
               pendingUnlockToken: pendingUnlockToken.current,
@@ -267,7 +278,7 @@ export function App(): ReactNode {
     return () => {
       cancelled = true;
     };
-  }, [refreshToken, t]);
+  }, [refreshToken, t, locale]);
 
   function refresh(): void {
     setRefreshToken((value) => value + 1);
@@ -421,7 +432,7 @@ function AppShell(props: {
             </Button>
           </div>
           <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-            <DialogContent className="console-settings-panel">
+            <DialogContent className="console-settings-panel translate-x-0 translate-y-0">
               <DialogHeader>
                 <DialogTitle>{t("shell.settings")}</DialogTitle>
                 <DialogDescription>{t("shell.settingsDescription")}</DialogDescription>
@@ -471,6 +482,7 @@ function AppShell(props: {
               element={<ProvidersPage data={props.data} onRefresh={props.onRefresh} />}
             />
             <Route path="/oauth-apps" element={<OAuthAppsPage data={props.data} onRefresh={props.onRefresh} />} />
+            <Route path="/oauth-clients" element={<OAuthClientsPage />} />
             <Route
               path="/actions"
               element={<ActionsPage data={props.data} gatewayUrl={clientBaseUrl} onRefresh={props.onRefresh} />}
@@ -650,6 +662,9 @@ function headingForPath(pathname: string): string {
   }
   if (section === "oauth-apps") {
     return "oauthApps";
+  }
+  if (section === "oauth-clients") {
+    return "oauthClients";
   }
   if (section === "actions") {
     return "actions";

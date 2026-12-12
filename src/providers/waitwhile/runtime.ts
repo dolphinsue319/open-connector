@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -32,7 +32,6 @@ export async function validateCredential(
   requirePage(payload);
   return {
     profile: { displayName: "Waitwhile API Key" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: waitwhileApiBaseUrl },
   };
 }
@@ -77,7 +76,7 @@ async function request(
     const response = await context.fetcher(url, {
       method,
       signal,
-      headers: { apikey: context.apiKey, accept: "application/json", "content-type": "application/json" },
+      headers: { "apikey": context.apiKey, "accept": "application/json", "content-type": "application/json" },
       body: method == "POST" ? JSON.stringify(values) : undefined,
     });
     const text = await response.text();

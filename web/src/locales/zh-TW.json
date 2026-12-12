@@ -37,6 +37,7 @@
     "providers": "服務提供者",
     "marketplace": "Marketplace",
     "oauthApps": "OAuth Apps",
+    "oauthClients": "OAuth 用戶端",
     "actions": "動作",
     "runs": "執行記錄",
     "access": "API 金鑰",
@@ -67,6 +68,9 @@
       },
       "oauthApps": {
         "title": "OAuth Apps"
+      },
+      "oauthClients": {
+        "title": "OAuth 用戶端"
       },
       "actions": {
         "title": "動作"
@@ -413,13 +417,21 @@
       "callbackUrl": "Callback URL",
       "clientId": "Client ID",
       "clientSecret": "Client Secret",
-      "storedSecretHint": "已儲存的 secret 不會顯示。儲存變更時請再次輸入。",
+      "storedSecretHint": "留空保留已儲存的密鑰，輸入新值可替換。",
+      "clearSecret": "儲存時清除已儲存的 {{name}}",
       "saving": "正在儲存 OAuth 用戶端...",
       "saved": "OAuth 用戶端已儲存。",
       "failed": "無法儲存 OAuth 用戶端。",
       "resetting": "正在重設 OAuth 用戶端...",
       "reset": "OAuth 用戶端已重設。",
-      "resetFailed": "無法重設 OAuth 用戶端。"
+      "resetFailed": "無法重設 OAuth 用戶端。",
+      "useDefaultScopes": "使用預設權限",
+      "scopeLabel": "授權範圍",
+      "emptyScopes": "僅申請連線所需的基本權限。",
+      "removeScope": "移除 {{scope}}",
+      "scopePlaceholder": "新增 scope",
+      "additionalScopes": "額外權限",
+      "advancedScopes": "進階設定"
     },
     "execution": {
       "executable": "可執行",
@@ -445,6 +457,75 @@
     "dialog": {
       "configureTitle": "設定 {{name}} OAuth App",
       "editTitle": "編輯 {{name}} OAuth App"
+    }
+  },
+  "oauthClients": {
+    "title": "OAuth 用戶端",
+    "description": "管理透過 OAuth 2.1 連線 MCP 端點的用戶端。",
+    "newClient": "新增用戶端",
+    "emptyTitle": "沒有 OAuth 用戶端",
+    "emptyDescription": "註冊一個用戶端，讓 MCP 用戶端透過 OAuth 連線。",
+    "clientName": "用戶端名稱",
+    "clientId": "用戶端 ID",
+    "registration": "註冊方式",
+    "authMethod": "權杖端點驗證",
+    "redirectUris": "重新導向 URI",
+    "redirectUrisHint": "每行一個 URI。使用 HTTPS，或僅限環回位址的 HTTP。",
+    "scopes": "範圍",
+    "created": "建立於",
+    "confidential": "機密",
+    "public": "公開",
+    "registrationType": {
+      "manual": "手動",
+      "dcr": "動態 (DCR)",
+      "cimd": "中繼資料 (CIMD)"
+    },
+    "authMethodValue": {
+      "none": "公開（無）",
+      "client_secret_basic": "Basic",
+      "client_secret_post": "請求主體"
+    },
+    "edit": "編輯",
+    "rotateSecret": "輪換密鑰",
+    "delete": "刪除",
+    "save": "儲存",
+    "create": "建立用戶端",
+    "createDialog": {
+      "title": "新增 OAuth 用戶端",
+      "description": "註冊用於 OAuth 2.1 授權的用戶端。"
+    },
+    "editDialog": {
+      "title": "編輯 {{name}}",
+      "description": "更新用戶端名稱、重新導向 URI 和範圍。"
+    },
+    "deleteDialog": {
+      "title": "刪除 {{name}}",
+      "description": "將撤銷該用戶端的所有權杖，且無法復原。",
+      "confirm": "刪除用戶端"
+    },
+    "secret": {
+      "title": "{{name}} 的用戶端密鑰",
+      "description": "請立即複製此密鑰。",
+      "warning": "此密鑰僅顯示一次，之後無法再取得。",
+      "copy": "複製",
+      "copied": "已複製",
+      "done": "完成"
+    },
+    "toasts": {
+      "created": "用戶端已建立。",
+      "updated": "用戶端已更新。",
+      "rotated": "密鑰已輪換。",
+      "deleted": "用戶端已刪除。",
+      "saveFailed": "無法儲存用戶端。",
+      "rotateFailed": "無法輪換密鑰。",
+      "deleteFailed": "無法刪除用戶端。"
+    },
+    "errors": {
+      "nameRequired": "用戶端名稱為必填欄位。",
+      "redirectUriRequired": "至少需要一個重新導向 URI。",
+      "redirectUriInvalid": "重新導向 URI 必須是絕對 HTTPS 位址，或環回位址的 HTTP。",
+      "scopeInvalid": "選取了不支援的範圍。",
+      "loadFailed": "無法載入 OAuth 用戶端。"
     }
   },
   "actions": {
@@ -724,7 +805,12 @@
       "urlError": "請輸入完整的 HTTP 或 HTTPS 地址，不包含帳號密碼、查詢參數或片段。",
       "authLabel": "執行階段驗證",
       "tokenAuth": "使用 Runtime Token",
+      "oauthAuth": "OAuth 2.1",
       "noAuth": "尚未啟用驗證",
+      "oauthHelp": "MCP 用戶端會自動探索 OAuth 2.1 授權伺服器。如果用戶端需要，可以使用動態用戶端註冊。",
+      "oauthPkceNote": "PKCE S256 為必要項，並且在 authorize 與 token 請求中必須傳送 resource 參數（即 MCP 資源 URI）。",
+      "oauthDiscovery": "OAuth 2.1 探索端點",
+      "oauthCliSdkNote": "OAuth 2.1 適用於 MCP 用戶端。下方 CLI 與 SDK 範例使用 Runtime Token 驗證，僅支援 OAuth 的閘道會拒絕這類權杖：請將閘道設為 mixed（混合）模式，或為這些範例提供 OAuth 存取權杖。",
       "tokenHelp": "建立 Token 後，替換程式碼中的 <RUNTIME_TOKEN>。此頁面不會儲存 Token。",
       "createToken": "建立 Runtime Token",
       "tokenDifferenceTitle": "這裡應該使用哪一種 Key？",
@@ -840,5 +926,39 @@
       "auth_error": "專案金鑰無效"
     },
     "retry": "重新檢查"
+  },
+  "customMcp": {
+    "service": "服務識別碼",
+    "serviceHelp": "使用小寫字母、數字、底線或連字號，建立後無法修改。",
+    "add": "新增 MCP 服務",
+    "description": "連接遠端 MCP 服務，自動探索可用工具。",
+    "name": "名稱",
+    "endpoint": "MCP 位址",
+    "transport": "傳輸方式",
+    "auth": "驗證方式",
+    "noAuth": "無需驗證",
+    "headers": "API Key / 請求標頭",
+    "headerHelp": "在這裡定義驗證標頭，建立連線時再填寫對應的值。",
+    "headerName": "標頭名稱",
+    "prefix": "前綴（選填）",
+    "removeHeader": "移除標頭",
+    "addHeader": "新增標頭",
+    "oauthHelp": "留空 Client ID 可自動註冊。新增服務後再授權帳號。",
+    "manualOAuth": "手動填寫 OAuth 端點",
+    "issuer": "授權伺服器位址",
+    "authorizationUrl": "授權端點",
+    "tokenUrl": "權杖端點",
+    "scopes": "權限範圍（空格分隔）",
+    "working": "連接中…",
+    "settings": "MCP 服務",
+    "save": "儲存",
+    "syncConnection": "用於探索工具的連線",
+    "synced": "{{count}} 個工具，上次同步於 {{time}}",
+    "notSynced": "連接帳號後即可探索工具。",
+    "syncFailed": "工具探索失敗，請檢查連線和服務位址後重試。",
+    "sync": "同步工具",
+    "disable": "停用",
+    "enable": "啟用",
+    "delete": "刪除服務"
   }
 }

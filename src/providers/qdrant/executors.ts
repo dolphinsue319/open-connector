@@ -5,7 +5,9 @@ import type {
   ProviderProxyExecutor,
 } from "../../core/types.ts";
 
-import { defineProviderExecutors, defineProviderProxy, requireCustomCredential } from "../provider-runtime.ts";
+import { requireCustomCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createQdrantContext,
   normalizeQdrantClusterUrl,
@@ -30,9 +32,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
     return normalizeQdrantClusterUrl(credential.metadata.clusterUrl).origin;
   },
   auth: { type: "custom_credential_header", field: "apiKey", name: "api-key" },
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {

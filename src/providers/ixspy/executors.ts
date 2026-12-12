@@ -1,5 +1,5 @@
 import type { CredentialValidators, ProviderExecutors } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -9,8 +9,8 @@ import {
   optionalRecord,
   optionalString,
 } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
 import {
-  defineApiKeyProviderExecutors,
   providerInputError,
   ProviderRequestError,
   providerResponseError,
@@ -116,7 +116,6 @@ export const credentialValidators: CredentialValidators = {
     const data = requiredResponseRecord(payload.data, "IXSPY category data");
     return {
       profile: { accountId: "ixspy-api-key", displayName: "IXSPY API Key" },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl: baseUrl,
         validationEndpoint: configs.list_category_children!.path,
@@ -144,8 +143,8 @@ async function request(
     const response = await context.fetcher(url, {
       method,
       headers: {
-        accept: "application/json",
-        authorization: `Bearer ${context.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Bearer ${context.apiKey}`,
         ...(method === "POST" ? { "content-type": "application/json" } : {}),
         "user-agent": providerUserAgent,
       },

@@ -6,7 +6,6 @@ import type {
   StoredMarketplaceConfig,
 } from "../../../marketplace/marketplace-service.ts";
 import type { IOAuthClientConfigStore, OAuthClientConfig } from "../../../oauth/oauth-client-config-service.ts";
-import type { IOAuthStateStore, OAuthAuthorizationState } from "../../../oauth/oauth-flow-service.ts";
 import type { ISecretCodec } from "../../secrets/secret-codec-core.ts";
 import type { RequestTransaction } from "../connection-request-store.ts";
 import type {
@@ -16,8 +15,19 @@ import type {
   IIdempotencyStore,
 } from "../idempotency-store.ts";
 import type { MigrationSource } from "../migration-source.ts";
+import type {
+  IOAuthClientStore,
+  IOAuthCodeStore,
+  IOAuthSigningKeyStore,
+  IOAuthTokenStore,
+  OAuthAccessTokenRecord,
+  OAuthAuthorizationCodeRecord,
+  OAuthClientRecord,
+  OAuthSigningKeyRecord,
+} from "../oauth-as-stores.ts";
 import type { RuntimeDatabase } from "../runtime-database.ts";
 import type { IRuntimePolicyStore, RuntimePolicyRecord } from "../runtime-policy-store.ts";
+import type { RuntimeRow } from "../runtime-sql.ts";
 import type { IRunLogStore, RunLog, RunLogListInput, RunLogPage, RunLogWriteResult } from "../runtime-store.ts";
 import type { IRuntimeTokenStore, RuntimeTokenRecord } from "../runtime-token-service.ts";
 import type { StatementSync } from "node:sqlite";
@@ -27,7 +37,9 @@ import { parseRuntimeActionHttpResult } from "../../api/runtime-api.ts";
 import { PlainTextSecretCodec } from "../../secrets/secret-codec-core.ts";
 import { ConnectionRequestStore } from "../connection-request-store.ts";
 import { SqlConnectionStore } from "../connection-store.ts";
+import { CustomMcpStore } from "../custom-mcp-store.ts";
 import { defaultMigrationSource } from "../migration-source.ts";
+import { SqlOAuthStateStore } from "../oauth-state-store.ts";
 import {
   listRunLogs,
   parseJson,
@@ -86,17 +98,22 @@ interface RotatedStateSecret {
  * Shared SQLite connection for local runtime state.
  */
 export class SqliteRuntimeDatabase implements RuntimeDatabase {
+  readonly customMcpStore: CustomMcpStore;
   readonly saasProjectStore: SaasProjectStore;
   readonly connectionRequestStore: ConnectionRequestStore;
   readonly connectionStore: SqlConnectionStore;
   readonly triggerStore: SqlTriggerStore;
   readonly oauthClientConfigStore: SqliteOAuthClientConfigStore;
-  readonly oauthStateStore: SqliteOAuthStateStore;
+  readonly oauthStateStore: SqlOAuthStateStore;
   readonly runtimeTokenStore: SqliteRuntimeTokenStore;
   readonly runtimePolicyStore: SqliteRuntimePolicyStore;
   readonly runLogStore: SqliteRunLogStore;
   readonly idempotencyStore: SqliteIdempotencyStore;
   readonly marketplaceStore: SqliteMarketplaceStore;
+  readonly oauthClientStore: SqliteOAuthClientStore;
+  readonly oauthCodeStore: SqliteOAuthCodeStore;
+  readonly oauthTokenStore: SqliteOAuthTokenStore;
+  readonly oauthSigningKeyStore: SqliteOAuthSigningKeyStore;
 
   private readonly database: DatabaseSync;
   private readonly secretCodec: ISecretCodec;
@@ -109,17 +126,26 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
       runInTransaction(this.database, () =>
         statements.map(({ sql, values }) => this.database.prepare(sql).all(...values)),
       );
+    this.customMcpStore = new CustomMcpStore({
+      secretCodec: this.secretCodec,
+      transaction,
+      read: async (sql) => this.database.prepare(sql).all(),
+    });
     this.connectionRequestStore = new ConnectionRequestStore(transaction, this.secretCodec);
     this.connectionStore = new SqlConnectionStore(transaction, this.secretCodec);
     this.triggerStore = new SqlTriggerStore(transaction, this.secretCodec);
     this.saasProjectStore = new SaasProjectStore(transaction, this.secretCodec);
     this.oauthClientConfigStore = new SqliteOAuthClientConfigStore(this.database, this.secretCodec);
-    this.oauthStateStore = new SqliteOAuthStateStore(this.database, this.secretCodec);
+    this.oauthStateStore = new SqlOAuthStateStore(transaction, this.secretCodec);
     this.runtimeTokenStore = new SqliteRuntimeTokenStore(this.database);
     this.runtimePolicyStore = new SqliteRuntimePolicyStore(this.database);
     this.runLogStore = new SqliteRunLogStore(this.database, options.runLimit ?? DEFAULT_RUN_LIMIT);
     this.idempotencyStore = new SqliteIdempotencyStore(this.database, this.secretCodec);
     this.marketplaceStore = new SqliteMarketplaceStore(this.database);
+    this.oauthClientStore = new SqliteOAuthClientStore(this.database);
+    this.oauthCodeStore = new SqliteOAuthCodeStore(this.database);
+    this.oauthTokenStore = new SqliteOAuthTokenStore(this.database);
+    this.oauthSigningKeyStore = new SqliteOAuthSigningKeyStore(this.database);
   }
 
   close(): void {
@@ -156,6 +182,15 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
       const triggerSecrets = await Promise.all(
         this.database
           .prepare("select id, value from trigger_subscriptions")
+          .all()
+          .map(async (row) => ({
+            id: readString(row, "id"),
+            value: await nextSecretCodec.encode(await this.secretCodec.decode(readString(row, "value"))),
+          })),
+      );
+      const sourceSecrets = await Promise.all(
+        this.database
+          .prepare("select id, value from trigger_source_applications")
           .all()
           .map(async (row) => ({
             id: readString(row, "id"),
@@ -202,6 +237,10 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
         this.database.prepare("update connection_requests set return_uri = ? where id = ?").run(uri.value, uri.id);
       for (const record of triggerSecrets)
         this.database.prepare("update trigger_subscriptions set value = ? where id = ?").run(record.value, record.id);
+      for (const record of sourceSecrets)
+        this.database
+          .prepare("update trigger_source_applications set value = ? where id = ?")
+          .run(record.value, record.id);
       writeRotatedConnectionSecrets(this.database, connections);
       writeRotatedServiceSecrets(this.database, "oauth_client_configs", oauthConfigs);
       writeRotatedStateSecrets(this.database, oauthStates);
@@ -223,11 +262,13 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
   }
 
   resetRuntimeData(): void {
-    runInTransaction(this.database, () =>
+    runInTransaction(this.database, () => {
+      this.database.prepare("update connection_retirements set generation = ?").run(crypto.randomUUID());
       this.database.exec(`
       delete from oauth_sources;
       delete from saas_cleanup;
       delete from managed_project;
+      delete from trigger_source_applications;
       delete from trigger_subscriptions;
       delete from connections;
       delete from oauth_client_configs;
@@ -237,10 +278,11 @@ export class SqliteRuntimeDatabase implements RuntimeDatabase {
       delete from runtime_policy;
       delete from runs;
       delete from idempotency_records;
+      delete from custom_mcp;
       delete from marketplace_config;
       delete from provider_preferences;
-    `),
-    );
+    `);
+    });
   }
 
   private initialize(migrations: MigrationSource, logger?: RuntimeLogger): void {
@@ -334,42 +376,9 @@ export class SqliteOAuthClientConfigStore implements IOAuthClientConfigStore {
   }
 }
 
-export class SqliteOAuthStateStore implements IOAuthStateStore {
-  private readonly database: DatabaseSync;
-  private readonly secretCodec: ISecretCodec;
-
-  constructor(database: DatabaseSync, secretCodec: ISecretCodec) {
-    this.database = database;
-    this.secretCodec = secretCodec;
-  }
-
-  async deleteCreatedBefore(cutoff: string): Promise<void> {
-    this.database.prepare("delete from oauth_states where created_at < ?").run(cutoff);
-  }
-
-  async set(state: OAuthAuthorizationState): Promise<void> {
-    this.database
-      .prepare(
-        `
-        insert into oauth_states (state, value, created_at)
-        values (?, ?, ?)
-        on conflict(state) do update set value = excluded.value, created_at = excluded.created_at
-      `,
-      )
-      .run(state.state, await this.secretCodec.encode(JSON.stringify(state)), state.createdAt);
-  }
-
-  async take(state: string): Promise<OAuthAuthorizationState | undefined> {
-    const row = this.database.prepare("select value from oauth_states where state = ?").get(state);
-    this.database.prepare("delete from oauth_states where state = ?").run(state);
-    return row
-      ? parseJson<OAuthAuthorizationState>(await this.secretCodec.decode(readString(row, "value")))
-      : undefined;
-  }
-}
-
 export class SqliteRuntimeTokenStore implements IRuntimeTokenStore {
   private readonly database: DatabaseSync;
+  private hasAnyStatement?: StatementSync;
   private findByHashStatement?: StatementSync;
   private markUsedStatement?: StatementSync;
 
@@ -384,7 +393,7 @@ export class SqliteRuntimeTokenStore implements IRuntimeTokenStore {
         insert into runtime_tokens (
           ${runtimeTokenColumns}
         )
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       )
       .run(
@@ -398,6 +407,8 @@ export class SqliteRuntimeTokenStore implements IRuntimeTokenStore {
         JSON.stringify(record.allowedTriggers ?? []),
         record.createdAt,
         record.lastUsedAt ?? null,
+        record.scope ?? null,
+        record.allowConnect ? 1 : 0,
       );
   }
 
@@ -414,6 +425,11 @@ export class SqliteRuntimeTokenStore implements IRuntimeTokenStore {
       .map(readRuntimeTokenRow);
   }
 
+  async hasAny(): Promise<boolean> {
+    this.hasAnyStatement ??= this.database.prepare("select 1 from runtime_tokens limit 1");
+    return this.hasAnyStatement.get() !== undefined;
+  }
+
   async findByHash(tokenHash: string): Promise<RuntimeTokenRecord | undefined> {
     // Custom migration sources may omit this table until the store is actually used.
     this.findByHashStatement ??= this.database.prepare(`
@@ -422,6 +438,19 @@ export class SqliteRuntimeTokenStore implements IRuntimeTokenStore {
       where token_hash = ?
     `);
     const row = this.findByHashStatement.get(tokenHash);
+    return row ? readRuntimeTokenRow(row) : undefined;
+  }
+
+  async findById(id: string): Promise<RuntimeTokenRecord | undefined> {
+    const row = this.database
+      .prepare(
+        `
+        select ${runtimeTokenColumns}
+        from runtime_tokens
+        where id = ?
+      `,
+      )
+      .get(id);
     return row ? readRuntimeTokenRow(row) : undefined;
   }
 
@@ -455,6 +484,403 @@ export class SqliteRuntimeTokenStore implements IRuntimeTokenStore {
     this.markUsedStatement ??= this.database.prepare("update runtime_tokens set last_used_at = ? where id = ?");
     this.markUsedStatement.run(usedAt, id);
   }
+}
+
+export class SqliteOAuthClientStore implements IOAuthClientStore {
+  private readonly database: DatabaseSync;
+
+  constructor(database: DatabaseSync) {
+    this.database = database;
+  }
+
+  async add(record: OAuthClientRecord): Promise<void> {
+    this.database
+      .prepare(
+        `
+        insert into oauth_clients (
+          client_id, client_name, registration_type, redirect_uris, scopes,
+          token_endpoint_auth_method, client_secret_hash, metadata_document_url, created_at, rotated_at
+        )
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        record.clientId,
+        record.clientName,
+        record.registrationType,
+        JSON.stringify(record.redirectUris),
+        JSON.stringify(record.scopes),
+        record.tokenEndpointAuthMethod,
+        record.clientSecretHash ?? null,
+        record.metadataDocumentUrl ?? null,
+        record.createdAt,
+        record.rotatedAt ?? null,
+      );
+  }
+
+  async get(clientId: string): Promise<OAuthClientRecord | undefined> {
+    const row = this.database.prepare("select * from oauth_clients where client_id = ?").get(clientId);
+    return row ? readOAuthClientRow(row) : undefined;
+  }
+
+  async list(): Promise<OAuthClientRecord[]> {
+    return this.database
+      .prepare("select * from oauth_clients order by created_at desc, client_id desc")
+      .all()
+      .map(readOAuthClientRow);
+  }
+
+  async update(record: OAuthClientRecord): Promise<void> {
+    this.database
+      .prepare(
+        `
+        update oauth_clients
+        set client_name = ?, registration_type = ?, redirect_uris = ?, scopes = ?,
+          token_endpoint_auth_method = ?, client_secret_hash = ?, metadata_document_url = ?, rotated_at = ?
+        where client_id = ?
+      `,
+      )
+      .run(
+        record.clientName,
+        record.registrationType,
+        JSON.stringify(record.redirectUris),
+        JSON.stringify(record.scopes),
+        record.tokenEndpointAuthMethod,
+        record.clientSecretHash ?? null,
+        record.metadataDocumentUrl ?? null,
+        record.rotatedAt ?? null,
+        record.clientId,
+      );
+  }
+
+  async delete(clientId: string): Promise<boolean> {
+    const result = this.database.prepare("delete from oauth_clients where client_id = ?").run(clientId);
+    return result.changes > 0;
+  }
+}
+
+export class SqliteOAuthCodeStore implements IOAuthCodeStore {
+  private readonly database: DatabaseSync;
+
+  constructor(database: DatabaseSync) {
+    this.database = database;
+  }
+
+  async add(record: OAuthAuthorizationCodeRecord): Promise<void> {
+    this.database
+      .prepare(
+        `
+        insert into oauth_authorization_codes (
+          code_hash, client_id, redirect_uri, scope, code_challenge, resource,
+          runtime_token_id, issued_at, expires_at, consumed_at
+        )
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        record.codeHash,
+        record.clientId,
+        record.redirectUri,
+        record.scope,
+        record.codeChallenge ?? null,
+        record.resource ?? null,
+        record.runtimeTokenId,
+        record.issuedAt,
+        record.expiresAt,
+        record.consumedAt ?? null,
+      );
+  }
+
+  async consume(codeHash: string): Promise<OAuthAuthorizationCodeRecord | undefined> {
+    return runInTransaction(this.database, () => {
+      const now = Date.now();
+      const row = this.database.prepare("select * from oauth_authorization_codes where code_hash = ?").get(codeHash);
+      if (!row) {
+        return undefined;
+      }
+      const record = readOAuthCodeRow(row);
+      if (record.consumedAt !== undefined || record.expiresAt <= now) {
+        return undefined;
+      }
+      const consumedAt = Date.now();
+      this.database
+        .prepare("update oauth_authorization_codes set consumed_at = ? where code_hash = ?")
+        .run(consumedAt, codeHash);
+      return { ...record, consumedAt };
+    });
+  }
+
+  async listByClient(clientId: string): Promise<OAuthAuthorizationCodeRecord[]> {
+    const rows = this.database.prepare("select * from oauth_authorization_codes where client_id = ?").all(clientId);
+    return rows.map((row) => readOAuthCodeRow(row));
+  }
+
+  async deleteByClient(clientId: string): Promise<void> {
+    this.database.prepare("delete from oauth_authorization_codes where client_id = ?").run(clientId);
+  }
+
+  async deleteExpired(nowMs: number): Promise<void> {
+    this.database.prepare("delete from oauth_authorization_codes where expires_at <= ?").run(nowMs);
+  }
+}
+
+export class SqliteOAuthTokenStore implements IOAuthTokenStore {
+  private readonly database: DatabaseSync;
+
+  constructor(database: DatabaseSync) {
+    this.database = database;
+  }
+
+  async add(record: OAuthAccessTokenRecord): Promise<void> {
+    this.insert(record);
+  }
+
+  private insert(record: OAuthAccessTokenRecord): void {
+    this.database
+      .prepare(
+        `
+        insert into oauth_tokens (
+          token_hash, refresh_token_hash, client_id, runtime_token_id, scope, resource,
+          issued_at, expires_at, refresh_expires_at, revoked_at, refresh_consumed_at
+        )
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        record.tokenHash,
+        record.refreshTokenHash ?? null,
+        record.clientId,
+        record.runtimeTokenId,
+        record.scope,
+        record.resource ?? null,
+        record.issuedAt,
+        record.expiresAt,
+        record.refreshExpiresAt ?? null,
+        record.revokedAt ?? null,
+        record.refreshConsumedAt ?? null,
+      );
+  }
+
+  async findByAccessTokenHash(tokenHash: string): Promise<OAuthAccessTokenRecord | undefined> {
+    const row = this.database.prepare("select * from oauth_tokens where token_hash = ?").get(tokenHash);
+    return row ? readOAuthTokenRow(row) : undefined;
+  }
+
+  async findByRefreshTokenHash(tokenHash: string): Promise<OAuthAccessTokenRecord | undefined> {
+    const row = this.database.prepare("select * from oauth_tokens where refresh_token_hash = ?").get(tokenHash);
+    return row ? readOAuthTokenRow(row) : undefined;
+  }
+
+  async rotateRefreshToken(
+    oldRefreshTokenHash: string,
+    successor: OAuthAccessTokenRecord,
+  ): Promise<OAuthAccessTokenRecord | undefined> {
+    // One transaction: the successor is inserted only when the old refresh
+    // token is still redeemable, and a failed insert rolls the consumption
+    // back so the old token stays redeemable. The hash is retained (only
+    // refresh_consumed_at is stamped) so a replayed token stays mapped to
+    // its grant for revocation.
+    return runInTransaction(this.database, () => {
+      const rows = this.database
+        .prepare(
+          `
+          update oauth_tokens
+          set refresh_consumed_at = ?
+          where refresh_token_hash = ?
+            and revoked_at is null
+            and refresh_consumed_at is null
+            and refresh_expires_at is not null
+            and refresh_expires_at > ?
+          returning *
+        `,
+        )
+        .all(Date.now(), oldRefreshTokenHash, Date.now());
+      const row = rows[0];
+      if (!row) {
+        return undefined;
+      }
+      this.insert(successor);
+      return readOAuthTokenRow(row);
+    });
+  }
+
+  async listByClient(clientId: string): Promise<OAuthAccessTokenRecord[]> {
+    return this.database
+      .prepare("select * from oauth_tokens where client_id = ? order by issued_at, token_hash")
+      .all(clientId)
+      .map(readOAuthTokenRow);
+  }
+
+  async revokeByGrant(clientId: string, runtimeTokenId: string): Promise<number> {
+    const result = this.database
+      .prepare(
+        `
+        update oauth_tokens
+        set revoked_at = ?
+        where client_id = ? and runtime_token_id = ? and revoked_at is null
+      `,
+      )
+      .run(Date.now(), clientId, runtimeTokenId);
+    return Number(result.changes);
+  }
+
+  async deleteExpired(nowMs: number): Promise<void> {
+    this.database
+      .prepare(
+        `
+        delete from oauth_tokens
+        where expires_at <= ?
+          and (refresh_expires_at is null or refresh_expires_at <= ?)
+      `,
+      )
+      .run(nowMs, nowMs);
+  }
+}
+
+export class SqliteOAuthSigningKeyStore implements IOAuthSigningKeyStore {
+  private readonly database: DatabaseSync;
+
+  constructor(database: DatabaseSync) {
+    this.database = database;
+  }
+
+  async add(record: OAuthSigningKeyRecord): Promise<void> {
+    this.database
+      .prepare(
+        `
+        insert into oauth_signing_keys (kid, private_key, public_key, created_at, retired_at)
+        values (?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        record.kid,
+        JSON.stringify(record.privateKeyJwk),
+        JSON.stringify(record.publicKeyJwk),
+        record.createdAt,
+        record.retiredAt ?? null,
+      );
+  }
+
+  async active(): Promise<OAuthSigningKeyRecord> {
+    const existing = this.readActive();
+    if (existing) {
+      return existing;
+    }
+    const record = await generateSigningKeyRecord();
+    try {
+      await this.add(record);
+    } catch {
+      // A concurrent process inserted a key with the same primary key first; use theirs.
+      const raced = this.readActive();
+      if (raced) {
+        return raced;
+      }
+      throw new Error("Failed to persist a new OAuth signing key.");
+    }
+    return record;
+  }
+
+  async all(): Promise<OAuthSigningKeyRecord[]> {
+    return this.database
+      .prepare("select * from oauth_signing_keys where retired_at is null order by created_at desc, kid desc")
+      .all()
+      .map(readOAuthSigningKeyRow);
+  }
+
+  async retire(kid: string): Promise<void> {
+    this.database
+      .prepare("update oauth_signing_keys set retired_at = ? where kid = ? and retired_at is null")
+      .run(new Date().toISOString(), kid);
+  }
+
+  private readActive(): OAuthSigningKeyRecord | undefined {
+    const row = this.database
+      .prepare("select * from oauth_signing_keys where retired_at is null order by created_at desc, kid desc")
+      .get();
+    return row ? readOAuthSigningKeyRow(row) : undefined;
+  }
+}
+
+async function generateSigningKeyRecord(): Promise<OAuthSigningKeyRecord> {
+  // `jose` is a lazy-only package (see eager-imports.test.ts): dynamic import only.
+  const { exportJWK, generateKeyPair } = await import("jose");
+  const { publicKey, privateKey } = await generateKeyPair("ES256", { extractable: true });
+  return {
+    kid: crypto.randomUUID(),
+    privateKeyJwk: await exportJWK(privateKey),
+    publicKeyJwk: await exportJWK(publicKey),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function readOAuthClientRow(row: RuntimeRow): OAuthClientRecord {
+  return {
+    clientId: readString(row, "client_id"),
+    clientName: readString(row, "client_name"),
+    registrationType: readString(row, "registration_type") as OAuthClientRecord["registrationType"],
+    redirectUris: parseJson<string[]>(readString(row, "redirect_uris")),
+    scopes: parseJson<string[]>(readString(row, "scopes")),
+    tokenEndpointAuthMethod: readString(
+      row,
+      "token_endpoint_auth_method",
+    ) as OAuthClientRecord["tokenEndpointAuthMethod"],
+    clientSecretHash: readOptionalString(row, "client_secret_hash"),
+    metadataDocumentUrl: readOptionalString(row, "metadata_document_url"),
+    createdAt: readString(row, "created_at"),
+    rotatedAt: readOptionalString(row, "rotated_at"),
+  };
+}
+
+function readOAuthCodeRow(row: RuntimeRow): OAuthAuthorizationCodeRecord {
+  return {
+    codeHash: readString(row, "code_hash"),
+    clientId: readString(row, "client_id"),
+    redirectUri: readString(row, "redirect_uri"),
+    scope: readString(row, "scope"),
+    codeChallenge: readOptionalString(row, "code_challenge"),
+    resource: readOptionalString(row, "resource"),
+    runtimeTokenId: readString(row, "runtime_token_id"),
+    issuedAt: readString(row, "issued_at"),
+    expiresAt: Number(row.expires_at),
+    consumedAt: row.consumed_at === null || row.consumed_at === undefined ? undefined : Number(row.consumed_at),
+  };
+}
+
+function readOAuthTokenRow(row: RuntimeRow): OAuthAccessTokenRecord {
+  return {
+    tokenHash: readString(row, "token_hash"),
+    refreshTokenHash: readOptionalString(row, "refresh_token_hash"),
+    clientId: readString(row, "client_id"),
+    runtimeTokenId: readString(row, "runtime_token_id"),
+    scope: readString(row, "scope"),
+    resource: readOptionalString(row, "resource"),
+    issuedAt: readString(row, "issued_at"),
+    expiresAt: Number(row.expires_at),
+    refreshExpiresAt:
+      row.refresh_expires_at === null || row.refresh_expires_at === undefined
+        ? undefined
+        : Number(row.refresh_expires_at),
+    revokedAt: row.revoked_at === null || row.revoked_at === undefined ? undefined : Number(row.revoked_at),
+    refreshConsumedAt:
+      row.refresh_consumed_at === null || row.refresh_consumed_at === undefined
+        ? undefined
+        : Number(row.refresh_consumed_at),
+  };
+}
+
+function readOAuthSigningKeyRow(row: RuntimeRow): OAuthSigningKeyRecord {
+  return {
+    kid: readString(row, "kid"),
+    privateKeyJwk: parseJson<JsonWebKey>(readString(row, "private_key")),
+    publicKeyJwk: parseJson<JsonWebKey>(readString(row, "public_key")),
+    createdAt: readString(row, "created_at"),
+    retiredAt: readOptionalString(row, "retired_at"),
+  };
+}
+
+function readOptionalString(row: RuntimeRow, key: string): string | undefined {
+  const value = row[key];
+  return value === null || value === undefined ? undefined : String(value);
 }
 
 export class SqliteRuntimePolicyStore implements IRuntimePolicyStore {
@@ -605,15 +1031,20 @@ export class SqliteRunLogStore implements IRunLogStore {
       (sql, values) => this.database.prepare(sql).all(...values),
     );
   }
+
+  async deleteByScope(scope: string): Promise<number> {
+    return Number(this.database.prepare("delete from runs where scope = ?").run(scope).changes);
+  }
 }
 
 function insertRun(database: DatabaseSync, run: RunLog): void {
   database
     .prepare(
       `
-      insert into runs (id, service, action_id, caller, started_at, completed_at, ok, value)
-      values (?, ?, ?, ?, ?, ?, ?, ?)
+      insert into runs (id, service, action_id, caller, started_at, completed_at, ok, value, scope)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?)
       on conflict(id) do update set
+        scope = excluded.scope,
         service = excluded.service,
         action_id = excluded.action_id,
         caller = excluded.caller,
@@ -632,6 +1063,7 @@ function insertRun(database: DatabaseSync, run: RunLog): void {
       run.completedAt,
       run.ok ? 1 : 0,
       JSON.stringify(run),
+      run.scope ?? null,
     );
 }
 

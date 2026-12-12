@@ -37,6 +37,7 @@
     "providers": "プロバイダー",
     "marketplace": "Marketplace",
     "oauthApps": "OAuth Apps",
+    "oauthClients": "OAuthクライアント",
     "actions": "アクション",
     "runs": "実行履歴",
     "access": "API Key",
@@ -67,6 +68,9 @@
       },
       "oauthApps": {
         "title": "OAuth Apps"
+      },
+      "oauthClients": {
+        "title": "OAuthクライアント"
       },
       "actions": {
         "title": "アクション"
@@ -413,13 +417,21 @@
       "callbackUrl": "Callback URL",
       "clientId": "Client ID",
       "clientSecret": "Client Secret",
-      "storedSecretHint": "保存済みの secret は表示されません。変更を保存するときは再入力してください。",
+      "storedSecretHint": "空欄の場合は保存済みのシークレットを保持します。変更するには新しい値を入力してください。",
+      "clearSecret": "保存時に保存済みの {{name}} を削除する",
       "saving": "OAuth client を保存中...",
       "saved": "OAuth client を保存しました。",
       "failed": "OAuth client の保存に失敗しました。",
       "resetting": "OAuth client をリセット中...",
       "reset": "OAuth client をリセットしました。",
-      "resetFailed": "OAuth client のリセットに失敗しました。"
+      "resetFailed": "OAuth client のリセットに失敗しました。",
+      "useDefaultScopes": "既定の権限を使用",
+      "scopeLabel": "認可スコープ",
+      "emptyScopes": "接続に必要な基本権限のみを要求します。",
+      "removeScope": "{{scope}} を削除",
+      "scopePlaceholder": "scope を追加",
+      "additionalScopes": "追加の権限",
+      "advancedScopes": "詳細設定"
     },
     "execution": {
       "executable": "実行可能",
@@ -445,6 +457,75 @@
     "dialog": {
       "configureTitle": "{{name}} OAuth App を設定",
       "editTitle": "{{name}} OAuth App を編集"
+    }
+  },
+  "oauthClients": {
+    "title": "OAuthクライアント",
+    "description": "OAuth 2.1でMCPエンドポイントに接続するクライアントを管理します。",
+    "newClient": "新規クライアント",
+    "emptyTitle": "OAuthクライアントがありません",
+    "emptyDescription": "クライアントを登録すると、MCPクライアントがOAuthで接続できるようになります。",
+    "clientName": "クライアント名",
+    "clientId": "クライアントID",
+    "registration": "登録方式",
+    "authMethod": "トークンエンドポイント認証",
+    "redirectUris": "リダイレクトURI",
+    "redirectUrisHint": "1行に1つのURI。HTTPS、またはループバックのHTTPのみ。",
+    "scopes": "スコープ",
+    "created": "作成",
+    "confidential": "機密",
+    "public": "公開",
+    "registrationType": {
+      "manual": "手動",
+      "dcr": "動的 (DCR)",
+      "cimd": "メタデータ (CIMD)"
+    },
+    "authMethodValue": {
+      "none": "公開 (なし)",
+      "client_secret_basic": "Basic",
+      "client_secret_post": "ボディ送信"
+    },
+    "edit": "編集",
+    "rotateSecret": "シークレットをローテーション",
+    "delete": "削除",
+    "save": "保存",
+    "create": "クライアントを作成",
+    "createDialog": {
+      "title": "新しいOAuthクライアント",
+      "description": "OAuth 2.1認証用のクライアントを登録します。"
+    },
+    "editDialog": {
+      "title": "{{name}}を編集",
+      "description": "クライアント名、リダイレクトURI、スコープを更新します。"
+    },
+    "deleteDialog": {
+      "title": "{{name}}を削除",
+      "description": "このクライアントに発行されたすべてのトークンが失効し、元に戻せません。",
+      "confirm": "クライアントを削除"
+    },
+    "secret": {
+      "title": "{{name}}のクライアントシークレット",
+      "description": "今すぐこのシークレットをコピーしてください。",
+      "warning": "このシークレットは一度しか表示されず、後から取得できません。",
+      "copy": "コピー",
+      "copied": "コピーしました",
+      "done": "完了"
+    },
+    "toasts": {
+      "created": "クライアントを作成しました。",
+      "updated": "クライアントを更新しました。",
+      "rotated": "シークレットをローテーションしました。",
+      "deleted": "クライアントを削除しました。",
+      "saveFailed": "クライアントを保存できませんでした。",
+      "rotateFailed": "シークレットをローテーションできませんでした。",
+      "deleteFailed": "クライアントを削除できませんでした。"
+    },
+    "errors": {
+      "nameRequired": "クライアント名は必須です。",
+      "redirectUriRequired": "リダイレクトURIが少なくとも1つ必要です。",
+      "redirectUriInvalid": "リダイレクトURIは絶対HTTPS URL、またはループバックのHTTPである必要があります。",
+      "scopeInvalid": "サポートされていないスコープが選択されています。",
+      "loadFailed": "OAuthクライアントを読み込めませんでした。"
     }
   },
   "actions": {
@@ -724,7 +805,12 @@
       "urlError": "認証情報、クエリ、フラグメントを含まない完全なHTTPまたはHTTPSのURLを入力してください。",
       "authLabel": "ランタイム認証",
       "tokenAuth": "Runtime Tokenを使用",
+      "oauthAuth": "OAuth 2.1",
       "noAuth": "認証は無効",
+      "oauthHelp": "MCPクライアントはOAuth 2.1認可サーバーを自動的に検出します。必要に応じて動的クライアント登録も利用できます。",
+      "oauthPkceNote": "PKCE S256は必須で、authorizeリクエストとtokenリクエストにはresourceパラメーター（MCPリソースURI）を送信する必要があります。",
+      "oauthDiscovery": "OAuth 2.1ディスカバリーエンドポイント",
+      "oauthCliSdkNote": "OAuth 2.1 は MCP クライアントに適用されます。以下の CLI と SDK の例は Runtime Token で認証しますが、OAuth 専用のゲートウェイでは拒否されます。これらの例ではゲートウェイを mixed モードにするか、OAuth アクセストークンを指定してください。",
       "tokenHelp": "トークンを作成し、<RUNTIME_TOKEN>を置き換えてください。このページではトークンを保存しません。",
       "createToken": "Runtime Tokenを作成",
       "tokenDifferenceTitle": "どのキーを使いますか？",
@@ -840,5 +926,39 @@
       "auth_error": "プロジェクトキーが無効"
     },
     "retry": "再確認"
+  },
+  "customMcp": {
+    "service": "サービス識別子",
+    "serviceHelp": "小文字、数字、アンダースコア、ハイフンを使用します。作成後は変更できません。",
+    "add": "MCP サービスを追加",
+    "description": "リモート MCP サーバーに接続してツールを取得します。",
+    "name": "名前",
+    "endpoint": "MCP 接続先",
+    "transport": "通信方式",
+    "auth": "認証方式",
+    "noAuth": "認証なし",
+    "headers": "API キー / ヘッダー",
+    "headerHelp": "認証ヘッダーを定義します。値は接続の作成時に入力してください。",
+    "headerName": "ヘッダー名",
+    "prefix": "プレフィックス（任意）",
+    "removeHeader": "ヘッダーを削除",
+    "addHeader": "ヘッダーを追加",
+    "oauthHelp": "Client ID を空欄にすると自動登録します。サービス追加後にアカウントを認証してください。",
+    "manualOAuth": "OAuth エンドポイントを手動設定",
+    "issuer": "認可サーバーの URL",
+    "authorizationUrl": "認可エンドポイント",
+    "tokenUrl": "トークンエンドポイント",
+    "scopes": "スコープ（空白区切り）",
+    "working": "接続中…",
+    "settings": "MCP サービス",
+    "save": "保存",
+    "syncConnection": "ツール取得用の接続",
+    "synced": "ツール {{count}} 件、最終同期 {{time}}",
+    "notSynced": "アカウントを接続してツールを取得してください。",
+    "syncFailed": "ツールを取得できませんでした。接続と URL を確認して再試行してください。",
+    "sync": "ツールを同期",
+    "disable": "無効化",
+    "enable": "有効化",
+    "delete": "サービスを削除"
   }
 }

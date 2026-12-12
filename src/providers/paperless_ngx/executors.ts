@@ -9,13 +9,10 @@ import type { PaperlessExecutionContext, PaperlessHandler } from "./runtime-help
 
 import { optionalString } from "../../core/cast.ts";
 import { isPrivateNetworkAccessAllowed } from "../../core/request.ts";
-import {
-  createProviderFetch,
-  defineProviderExecutors,
-  defineProviderProxy,
-  ProviderRequestError,
-  requireApiKeyCredential,
-} from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { createProviderFetch, ProviderRequestError } from "../provider-runtime.ts";
 import { paperlessNgxDocumentOperationActionHandlers } from "./runtime-document-operations.ts";
 import { paperlessNgxDocumentActionHandlers } from "./runtime-documents.ts";
 import {
@@ -79,9 +76,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
     return normalizePaperlessBaseUrl(value);
   },
   auth: { type: "api_key_authorization", prefix: "Token " },
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", paperlessAcceptHeader);
-  },
+  defaultHeaders: { accept: paperlessAcceptHeader },
   allowPrivateNetwork: isPrivateNetworkAccessAllowed,
 });
 

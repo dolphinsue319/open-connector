@@ -1,14 +1,14 @@
 import type { CredentialValidators, ProviderExecutors } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString, recordOrEmpty, requiredString } from "../../core/cast.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
 import {
-  defineProviderExecutors,
   providerInputError,
   ProviderRequestError,
   providerResponseError,
   providerUserAgent,
-  requireApiKeyCredential,
   requiredInputString,
   requiredResponseRecord,
   runProviderRequest,
@@ -70,7 +70,6 @@ export const credentialValidators: CredentialValidators = {
     );
     return {
       profile: { displayName: auth.label ?? "Airmeet API Key" },
-      grantedScopes: [],
       metadata: { apiBaseUrl: baseUrls[region], region },
     };
   },
@@ -90,7 +89,7 @@ async function requestAction(
         if (input[key] !== undefined) url.searchParams.set(key, String(input[key]));
     const response = await context.fetcher(url, {
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
         "x-airmeet-access-token": auth.token,
@@ -111,7 +110,7 @@ async function authenticate(
     const response = await context.fetcher(`${baseUrls[context.region]}/auth`, {
       method: "POST",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
         "x-airmeet-access-key": context.accessKey,

@@ -5,8 +5,8 @@ import type {
   ProviderProxyExecutor,
 } from "../../core/types.ts";
 import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { OAuthProviderContext, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { OAuthProviderContext, ProviderRuntimeHandler } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -20,9 +20,9 @@ import {
   requiredString,
 } from "../../core/cast.ts";
 import { queryParams } from "../../core/request.ts";
+import { defineOAuthProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineOAuthProviderExecutors,
-  defineProviderProxy,
   providerInputError,
   ProviderRequestError,
   providerResponseError,
@@ -242,7 +242,7 @@ export const oauth: ProviderOAuthRuntime = {
     const response = await input.fetcher("https://api.miro.com/v1/oauth/token", {
       method: "POST",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/x-www-form-urlencoded",
         "user-agent": providerUserAgent,
       },
@@ -365,8 +365,8 @@ async function requestMiroJson(input: MiroRequestOptions): Promise<unknown> {
   const url = new URL(input.path.replace(/^\//u, ""), `${miroApiBaseUrl}/`);
   setSearchParams(url, input.query ?? {});
   const headers: Record<string, string> = {
-    authorization: `${input.tokenType ?? "Bearer"} ${input.accessToken}`,
-    accept: "application/json",
+    "authorization": `${input.tokenType ?? "Bearer"} ${input.accessToken}`,
+    "accept": "application/json",
     "user-agent": providerUserAgent,
   };
   if (input.body !== undefined) {

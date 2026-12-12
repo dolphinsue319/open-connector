@@ -37,6 +37,7 @@
     "providers": "Провайдеры",
     "marketplace": "Marketplace",
     "oauthApps": "OAuth Apps",
+    "oauthClients": "OAuth-клиенты",
     "actions": "Действия",
     "runs": "Запуски",
     "access": "API Key",
@@ -67,6 +68,9 @@
       },
       "oauthApps": {
         "title": "OAuth Apps"
+      },
+      "oauthClients": {
+        "title": "OAuth-клиенты"
       },
       "actions": {
         "title": "Действия"
@@ -413,13 +417,21 @@
       "callbackUrl": "Callback URL",
       "clientId": "Client ID",
       "clientSecret": "Client Secret",
-      "storedSecretHint": "Сохраненный secret не отображается. Введите его снова при сохранении изменений.",
+      "storedSecretHint": "Оставьте поле пустым, чтобы сохранить текущий секрет. Введите новое значение для замены.",
+      "clearSecret": "Удалить сохранённый {{name}} при сохранении",
       "saving": "Сохранение OAuth client...",
       "saved": "OAuth client сохранен.",
       "failed": "Не удалось сохранить OAuth client.",
       "resetting": "Сброс OAuth client...",
       "reset": "OAuth client сброшен.",
-      "resetFailed": "Не удалось сбросить OAuth client."
+      "resetFailed": "Не удалось сбросить OAuth client.",
+      "useDefaultScopes": "Использовать разрешения по умолчанию",
+      "scopeLabel": "Области доступа OAuth",
+      "emptyScopes": "Будут запрошены только основные разрешения для подключения.",
+      "removeScope": "Удалить {{scope}}",
+      "scopePlaceholder": "Добавить scope",
+      "additionalScopes": "Дополнительные разрешения",
+      "advancedScopes": "Дополнительные настройки"
     },
     "execution": {
       "executable": "Выполняемое",
@@ -445,6 +457,75 @@
     "dialog": {
       "configureTitle": "Настроить OAuth App для {{name}}",
       "editTitle": "Изменить OAuth App для {{name}}"
+    }
+  },
+  "oauthClients": {
+    "title": "OAuth-клиенты",
+    "description": "Управление клиентами, подключающимися к конечной точке MCP через OAuth 2.1.",
+    "newClient": "Новый клиент",
+    "emptyTitle": "Нет OAuth-клиентов",
+    "emptyDescription": "Зарегистрируйте клиента, чтобы MCP-клиенты могли подключаться через OAuth.",
+    "clientName": "Имя клиента",
+    "clientId": "ID клиента",
+    "registration": "Регистрация",
+    "authMethod": "Аутентификация на конечной точке токенов",
+    "redirectUris": "URI перенаправления",
+    "redirectUrisHint": "Один URI в строке. HTTPS, либо HTTP только для loopback.",
+    "scopes": "Области",
+    "created": "Создан",
+    "confidential": "Конфиденциальный",
+    "public": "Публичный",
+    "registrationType": {
+      "manual": "Вручную",
+      "dcr": "Динамическая (DCR)",
+      "cimd": "Метаданные (CIMD)"
+    },
+    "authMethodValue": {
+      "none": "Публичный (нет)",
+      "client_secret_basic": "Basic",
+      "client_secret_post": "В теле запроса"
+    },
+    "edit": "Изменить",
+    "rotateSecret": "Ротировать секрет",
+    "delete": "Удалить",
+    "save": "Сохранить",
+    "create": "Создать клиента",
+    "createDialog": {
+      "title": "Новый OAuth-клиент",
+      "description": "Зарегистрируйте клиента для авторизации OAuth 2.1."
+    },
+    "editDialog": {
+      "title": "Изменить {{name}}",
+      "description": "Обновите имя клиента, URI перенаправления и области."
+    },
+    "deleteDialog": {
+      "title": "Удалить {{name}}",
+      "description": "Все токены, выданные этому клиенту, будут отозваны. Действие необратимо.",
+      "confirm": "Удалить клиента"
+    },
+    "secret": {
+      "title": "Секрет клиента {{name}}",
+      "description": "Скопируйте этот секрет сейчас.",
+      "warning": "Секрет показывается только один раз и позже не восстанавливается.",
+      "copy": "Копировать",
+      "copied": "Скопировано",
+      "done": "Готово"
+    },
+    "toasts": {
+      "created": "Клиент создан.",
+      "updated": "Клиент обновлён.",
+      "rotated": "Секрет ротирован.",
+      "deleted": "Клиент удалён.",
+      "saveFailed": "Не удалось сохранить клиента.",
+      "rotateFailed": "Не удалось ротировать секрет.",
+      "deleteFailed": "Не удалось удалить клиента."
+    },
+    "errors": {
+      "nameRequired": "Требуется имя клиента.",
+      "redirectUriRequired": "Требуется хотя бы один URI перенаправления.",
+      "redirectUriInvalid": "URI перенаправления должны быть абсолютными HTTPS-URL, либо HTTP на loopback.",
+      "scopeInvalid": "Выбрана неподдерживаемая область.",
+      "loadFailed": "Не удалось загрузить OAuth-клиентов."
     }
   },
   "actions": {
@@ -724,7 +805,12 @@
       "urlError": "Введите полный URL HTTP или HTTPS без учётных данных, параметров запроса и фрагмента.",
       "authLabel": "Аутентификация среды",
       "tokenAuth": "Использовать Runtime Token",
+      "oauthAuth": "OAuth 2.1",
       "noAuth": "Аутентификация отключена",
+      "oauthHelp": "MCP-клиенты автоматически обнаруживают сервер авторизации OAuth 2.1. При необходимости доступна динамическая регистрация клиентов.",
+      "oauthPkceNote": "PKCE S256 обязателен, а параметр resource (URI ресурса MCP) должен передаваться в запросах authorize и token.",
+      "oauthDiscovery": "Конечные точки обнаружения OAuth 2.1",
+      "oauthCliSdkNote": "OAuth 2.1 применяется к MCP-клиентам. Примеры CLI и SDK ниже аутентифицируются с помощью Runtime Tokens, которые шлюз в режиме только OAuth отклоняет: переведите шлюз в смешанный режим или укажите токен доступа OAuth для этих примеров.",
       "tokenHelp": "Создайте токен и замените <RUNTIME_TOKEN> в примерах. Эта страница не сохраняет токены.",
       "createToken": "Создать Runtime Token",
       "tokenDifferenceTitle": "Какой ключ нужен?",
@@ -840,5 +926,39 @@
       "auth_error": "Недействительный ключ проекта"
     },
     "retry": "Проверить снова"
+  },
+  "customMcp": {
+    "service": "Идентификатор сервиса",
+    "serviceHelp": "Строчные латинские буквы, цифры, дефисы и подчёркивания. После создания изменить нельзя.",
+    "add": "Добавить сервис MCP",
+    "description": "Подключите удалённый сервер MCP и загрузите его инструменты.",
+    "name": "Название",
+    "endpoint": "Адрес MCP",
+    "transport": "Транспортный протокол",
+    "auth": "Аутентификация",
+    "noAuth": "Без аутентификации",
+    "headers": "Ключ API / Заголовки",
+    "headerHelp": "Задайте заголовки здесь. Их значения вводятся при создании подключения.",
+    "headerName": "Имя заголовка",
+    "prefix": "Префикс (необязательно)",
+    "removeHeader": "Удалить заголовок",
+    "addHeader": "Добавить заголовок",
+    "oauthHelp": "Оставьте Client ID пустым для автоматической регистрации. Авторизуйте аккаунт после добавления сервиса.",
+    "manualOAuth": "Указать адреса OAuth вручную",
+    "issuer": "URL сервера авторизации",
+    "authorizationUrl": "Адрес авторизации",
+    "tokenUrl": "Адрес получения токена",
+    "scopes": "Области доступа (через пробел)",
+    "working": "Подключение…",
+    "settings": "Сервис MCP",
+    "save": "Сохранить",
+    "syncConnection": "Подключение для загрузки инструментов",
+    "synced": "Инструментов: {{count}}, последняя синхронизация: {{time}}",
+    "notSynced": "Подключите аккаунт для загрузки инструментов.",
+    "syncFailed": "Не удалось загрузить инструменты. Проверьте подключение и адрес, затем повторите попытку.",
+    "sync": "Синхронизировать инструменты",
+    "disable": "Отключить",
+    "enable": "Включить",
+    "delete": "Удалить сервис"
   }
 }

@@ -1,6 +1,7 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { OAuthProviderContext } from "../provider-runtime.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { OAuthProviderContext } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -10,13 +11,15 @@ import {
   pickOptionalInteger,
   pickOptionalString as pickNonEmptyString,
 } from "../../core/cast.ts";
+import { revokeAccessToken } from "../gmail/shared/revocation.ts";
 import {
   defineGoogleProviderExecutors,
   googleBearerProxyAuth,
   googleServiceAccountValidator,
 } from "../googledrive/runtime-auth.ts";
 import { googleJsonRequest, googleRequest } from "../googledrive/runtime-request.ts";
-import { defineProviderProxy, ProviderRequestError } from "../provider-runtime.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError } from "../provider-runtime.ts";
 import { googleSearchConsoleOAuthScopes } from "./scopes.ts";
 
 const service = "google_search_console";
@@ -413,3 +416,5 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: "https://www.googleapis.com/webmasters/v3",
   auth: googleBearerProxyAuth(googleSearchConsoleOAuthScopes),
 });
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

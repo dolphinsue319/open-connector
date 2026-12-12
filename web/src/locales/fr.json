@@ -37,6 +37,7 @@
     "providers": "Fournisseurs",
     "marketplace": "Marketplace",
     "oauthApps": "Apps OAuth",
+    "oauthClients": "Clients OAuth",
     "actions": "Actions",
     "runs": "Exécutions",
     "access": "API Key",
@@ -67,6 +68,9 @@
       },
       "oauthApps": {
         "title": "Apps OAuth"
+      },
+      "oauthClients": {
+        "title": "Clients OAuth"
       },
       "actions": {
         "title": "Actions"
@@ -413,13 +417,21 @@
       "callbackUrl": "URL de callback",
       "clientId": "Client ID",
       "clientSecret": "Client Secret",
-      "storedSecretHint": "Le secret enregistré n’est pas affiché. Saisissez-le à nouveau pour enregistrer les modifications.",
+      "storedSecretHint": "Laissez vide pour conserver le secret enregistré. Saisissez une nouvelle valeur pour le remplacer.",
+      "clearSecret": "Effacer {{name}} lors de l’enregistrement",
       "saving": "Enregistrement du client OAuth...",
       "saved": "Client OAuth enregistré.",
       "failed": "Échec de l’enregistrement du client OAuth.",
       "resetting": "Réinitialisation du client OAuth...",
       "reset": "Client OAuth réinitialisé.",
-      "resetFailed": "Échec de la réinitialisation du client OAuth."
+      "resetFailed": "Échec de la réinitialisation du client OAuth.",
+      "useDefaultScopes": "Utiliser les autorisations par défaut",
+      "scopeLabel": "Autorisations OAuth",
+      "emptyScopes": "Seules les autorisations de base nécessaires à la connexion seront demandées.",
+      "removeScope": "Retirer {{scope}}",
+      "scopePlaceholder": "Ajouter un scope",
+      "additionalScopes": "Autorisations supplémentaires",
+      "advancedScopes": "Paramètres avancés"
     },
     "execution": {
       "executable": "Exécutable",
@@ -445,6 +457,75 @@
     "dialog": {
       "configureTitle": "Configurer l’app OAuth {{name}}",
       "editTitle": "Modifier l’app OAuth {{name}}"
+    }
+  },
+  "oauthClients": {
+    "title": "Clients OAuth",
+    "description": "Gérez les clients qui se connectent au point de terminaison MCP avec OAuth 2.1.",
+    "newClient": "Nouveau client",
+    "emptyTitle": "Aucun client OAuth",
+    "emptyDescription": "Inscrivez un client pour que les clients MCP se connectent avec OAuth.",
+    "clientName": "Nom du client",
+    "clientId": "Identifiant client",
+    "registration": "Inscription",
+    "authMethod": "Auth du point de terminaison de jeton",
+    "redirectUris": "URIs de redirection",
+    "redirectUrisHint": "Un URI par ligne. HTTPS, ou HTTP pour la boucle locale uniquement.",
+    "scopes": "Portées",
+    "created": "Créé",
+    "confidential": "Confidentiel",
+    "public": "Public",
+    "registrationType": {
+      "manual": "Manuelle",
+      "dcr": "Dynamique (DCR)",
+      "cimd": "Métadonnées (CIMD)"
+    },
+    "authMethodValue": {
+      "none": "Public (aucune)",
+      "client_secret_basic": "Basic",
+      "client_secret_post": "Corps de la requête"
+    },
+    "edit": "Modifier",
+    "rotateSecret": "Renouveler le secret",
+    "delete": "Supprimer",
+    "save": "Enregistrer",
+    "create": "Créer le client",
+    "createDialog": {
+      "title": "Nouveau client OAuth",
+      "description": "Inscrivez un client pour l’autorisation OAuth 2.1."
+    },
+    "editDialog": {
+      "title": "Modifier {{name}}",
+      "description": "Mettez à jour le nom du client, les URIs de redirection et les portées."
+    },
+    "deleteDialog": {
+      "title": "Supprimer {{name}}",
+      "description": "Tous les jetons émis pour ce client seront révoqués. Cette action est irréversible.",
+      "confirm": "Supprimer le client"
+    },
+    "secret": {
+      "title": "Secret du client {{name}}",
+      "description": "Copiez ce secret maintenant.",
+      "warning": "Ce secret n’est affiché qu’une seule fois et ne pourra pas être récupéré plus tard.",
+      "copy": "Copier",
+      "copied": "Copié",
+      "done": "Terminé"
+    },
+    "toasts": {
+      "created": "Client créé.",
+      "updated": "Client mis à jour.",
+      "rotated": "Secret renouvelé.",
+      "deleted": "Client supprimé.",
+      "saveFailed": "Impossible d’enregistrer le client.",
+      "rotateFailed": "Impossible de renouveler le secret.",
+      "deleteFailed": "Impossible de supprimer le client."
+    },
+    "errors": {
+      "nameRequired": "Le nom du client est requis.",
+      "redirectUriRequired": "Au moins un URI de redirection est requis.",
+      "redirectUriInvalid": "Les URIs de redirection doivent être des URL HTTPS absolues, ou HTTP sur la boucle locale.",
+      "scopeInvalid": "Portée non prise en charge.",
+      "loadFailed": "Impossible de charger les clients OAuth."
     }
   },
   "actions": {
@@ -724,7 +805,12 @@
       "urlError": "Saisissez une URL HTTP ou HTTPS complète, sans identifiants, paramètres ni fragment.",
       "authLabel": "Authentification du runtime",
       "tokenAuth": "Utiliser un Runtime Token",
+      "oauthAuth": "OAuth 2.1",
       "noAuth": "Authentification désactivée",
+      "oauthHelp": "Les clients MCP découvrent automatiquement le serveur d’autorisation OAuth 2.1. L’inscription dynamique de clients est disponible si votre client en a besoin.",
+      "oauthPkceNote": "PKCE S256 est obligatoire, et le paramètre resource (l’URI de ressource MCP) doit être envoyé dans les requêtes authorize et token.",
+      "oauthDiscovery": "Points de terminaison de découverte OAuth 2.1",
+      "oauthCliSdkNote": "OAuth 2.1 concerne les clients MCP. Les exemples CLI et SDK ci-dessous s’authentifient avec des Runtime Tokens, qu’une passerelle en mode OAuth seul refuse : passez la passerelle en mode mixte ou fournissez un jeton d’accès OAuth pour ces exemples.",
       "tokenHelp": "Créez un jeton et remplacez <RUNTIME_TOKEN>. Cette page ne conserve aucun jeton.",
       "createToken": "Créer un Runtime Token",
       "tokenDifferenceTitle": "Quelle clé utiliser ?",
@@ -840,5 +926,39 @@
       "auth_error": "Clé du projet invalide"
     },
     "retry": "Vérifier à nouveau"
+  },
+  "customMcp": {
+    "service": "Identifiant du service",
+    "serviceHelp": "Lettres minuscules, chiffres, tirets ou traits de soulignement. Non modifiable après la création.",
+    "add": "Ajouter un service MCP",
+    "description": "Connectez un serveur MCP distant pour découvrir ses outils.",
+    "name": "Nom",
+    "endpoint": "Adresse MCP",
+    "transport": "Mode de transport",
+    "auth": "Authentification",
+    "noAuth": "Sans authentification",
+    "headers": "Clé API / En-têtes",
+    "headerHelp": "Définissez les en-têtes ici. Saisissez leurs valeurs lors de la création de la connexion.",
+    "headerName": "Nom de l’en-tête",
+    "prefix": "Préfixe (facultatif)",
+    "removeHeader": "Supprimer l’en-tête",
+    "addHeader": "Ajouter un en-tête",
+    "oauthHelp": "Laissez Client ID vide pour une inscription automatique. Autorisez votre compte après l’ajout du service.",
+    "manualOAuth": "Configurer les points OAuth manuellement",
+    "issuer": "URL du serveur d’autorisation",
+    "authorizationUrl": "Point d’autorisation",
+    "tokenUrl": "Point de jeton",
+    "scopes": "Portées (séparées par des espaces)",
+    "working": "Connexion…",
+    "settings": "Service MCP",
+    "save": "Enregistrer",
+    "syncConnection": "Connexion pour découvrir les outils",
+    "synced": "{{count}} outils, dernière synchronisation {{time}}",
+    "notSynced": "Connectez un compte pour découvrir les outils.",
+    "syncFailed": "Échec de la découverte. Vérifiez la connexion et l’adresse, puis réessayez.",
+    "sync": "Synchroniser les outils",
+    "disable": "Désactiver",
+    "enable": "Activer",
+    "delete": "Supprimer le service"
   }
 }

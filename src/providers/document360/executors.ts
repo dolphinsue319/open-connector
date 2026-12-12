@@ -18,13 +18,13 @@ import {
   requiredString,
 } from "../../core/cast.ts";
 import { encodePathSegment } from "../../core/request.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineProviderExecutors,
-  defineProviderProxy,
   providerInputError,
   providerUserAgent,
   ProviderRequestError,
-  requireApiKeyCredential,
   runProviderRequest,
 } from "../provider-runtime.ts";
 
@@ -153,7 +153,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: optionalString(mainWorkspace?.id) ?? "api_key",
         displayName: optionalString(mainWorkspace?.versionCodeName) ?? "Document360 API Token",
       },
-      grantedScopes: [],
       metadata: compactObject({
         validationEndpoint: "/v2/ProjectVersions",
         workspaceCount: workspaces.length,
@@ -176,9 +175,9 @@ async function requestJson(input: {
     const response = await input.fetcher(buildUrl(input.path, input.query), {
       method: "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
-        api_token: input.apiKey,
+        "api_token": input.apiKey,
         "user-agent": providerUserAgent,
       },
       signal,

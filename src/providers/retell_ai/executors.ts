@@ -5,7 +5,7 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -21,9 +21,9 @@ import {
   requiredString,
 } from "../../core/cast.ts";
 import { queryParams } from "../../core/request.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   ProviderRequestError,
   providerResponseError,
   providerUserAgent,
@@ -159,7 +159,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: "retell-ai-api-key",
         displayName: "Retell AI API Key",
       },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl: retellAiApiBaseUrl,
         validationEndpoint: validationPath,
@@ -170,7 +169,7 @@ export const credentialValidators: CredentialValidators = {
 
 interface RetellAiRequest {
   path: string;
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">;
+  context: ApiKeyProviderContext;
   phase: "validate" | "execute";
   method?: "GET" | "POST";
   query?: Record<string, QueryValue>;
@@ -183,8 +182,8 @@ async function requestRetellAiJson(input: RetellAiRequest): Promise<unknown> {
 
   const method = input.method ?? "GET";
   const headers: Record<string, string> = {
-    accept: "application/json",
-    authorization: `Bearer ${input.context.apiKey}`,
+    "accept": "application/json",
+    "authorization": `Bearer ${input.context.apiKey}`,
     "user-agent": providerUserAgent,
   };
   const init: RequestInit = {

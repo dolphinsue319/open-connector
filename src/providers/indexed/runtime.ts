@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
 import { encodePathSegment, queryParams } from "../../core/request.ts";
@@ -89,7 +89,6 @@ export async function validateIndexedCredential(
     profile: {
       displayName: tier ? `Indexed API Key (${tier} plan)` : "Indexed API Key",
     },
-    grantedScopes: [],
     metadata: compactObject({
       apiBaseUrl: indexedApiBaseUrl,
       validationEndpoint: "/usage",
@@ -113,7 +112,7 @@ async function requestIndexed(input: IndexedRequest): Promise<Record<string, unk
     const response = await context.fetcher(url, {
       method: input.body ? "POST" : "GET",
       headers: compactObject({
-        accept: "application/json",
+        "accept": "application/json",
         "user-agent": providerUserAgent,
         "x-api-key": context.apiKey,
         "content-type": input.body ? "application/json" : undefined,

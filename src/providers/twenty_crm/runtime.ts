@@ -1,6 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext, ProviderFetch, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, optionalInteger, optionalRecord, requiredRecord } from "../../core/cast.ts";
 import { providerInputError, providerUserAgent, ProviderRequestError } from "../provider-runtime.ts";
@@ -61,7 +61,6 @@ export async function validateTwentyCrmCredential(
       accountId: "twenty_crm:workspace",
       displayName: firstObjectName ? `Twenty workspace with ${firstObjectName}` : "Twenty CRM Workspace",
     },
-    grantedScopes: [],
     metadata: compactObject({
       apiBaseUrl: twentyCrmApiBaseUrl,
       authMethod: "bearer",
@@ -73,7 +72,7 @@ export async function validateTwentyCrmCredential(
 }
 
 async function listMetadataObjects(
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">,
+  context: ApiKeyProviderContext,
   phase: TwentyCrmPhase = "execute",
 ): Promise<{ objects: Record<string, unknown>[]; raw: Record<string, unknown> }> {
   const payload = await requestTwentyCrmJson(
@@ -204,7 +203,7 @@ async function deleteRecord(
 
 async function requestTwentyCrmJson(
   options: TwentyCrmRequestOptions,
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">,
+  context: ApiKeyProviderContext,
   phase: TwentyCrmPhase = "execute",
 ): Promise<unknown> {
   const url = new URL(options.path, twentyCrmApiUrl);
@@ -217,8 +216,8 @@ async function requestTwentyCrmJson(
   const response = await context.fetcher(url.toString(), {
     method: options.method,
     headers: {
-      accept: "application/json",
-      authorization: `Bearer ${context.apiKey}`,
+      "accept": "application/json",
+      "authorization": `Bearer ${context.apiKey}`,
       "content-type": "application/json",
       "user-agent": providerUserAgent,
     },

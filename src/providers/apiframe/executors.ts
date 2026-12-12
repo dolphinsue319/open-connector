@@ -4,13 +4,12 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean, optionalNumber, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors, mapProviderActionNames } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  mapProviderActionNames,
   ProviderRequestError,
   providerInputError,
   providerUserAgent,
@@ -128,7 +127,7 @@ interface ApiframeRequestInput {
 async function requestApiframe(input: ApiframeRequestInput): Promise<unknown> {
   return runProviderRequest({ label: "Apiframe", signal: input.signal }, async (signal) => {
     const headers = new Headers({
-      accept: "application/json",
+      "accept": "application/json",
       "user-agent": providerUserAgent,
       "X-API-Key": input.apiKey,
     });

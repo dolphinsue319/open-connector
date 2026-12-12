@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -130,7 +130,6 @@ export async function validateCredential(
   );
   return {
     profile: { accountId: "google_maps", displayName: "Google Maps API Key" },
-    grantedScopes: [],
     metadata: { validationEndpoint: "/v1/places:searchText" },
   };
 }
@@ -138,12 +137,12 @@ export async function validateCredential(
 async function requestJson(
   url: URL,
   options: RequestOptions,
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">,
+  context: ApiKeyProviderContext,
   phase: Phase,
   label: string,
 ): Promise<unknown> {
   if (options.apiKeyInQuery) url.searchParams.set("key", context.apiKey);
-  const headers = new Headers({ accept: "application/json", "user-agent": providerUserAgent });
+  const headers = new Headers({ "accept": "application/json", "user-agent": providerUserAgent });
   if (options.body) headers.set("content-type", "application/json");
   if (!options.apiKeyInQuery) headers.set("x-goog-api-key", context.apiKey);
   if (options.fieldMask) headers.set("x-goog-fieldmask", options.fieldMask);

@@ -4,17 +4,13 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  providerUserAgent,
-  ProviderRequestError,
-  requireApiKeyCredential,
-  requiredInputString,
-} from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerUserAgent, ProviderRequestError, requiredInputString } from "../provider-runtime.ts";
 
 const service = "fellow";
 const fellowValidationPath = "/api/v1/me";
@@ -183,7 +179,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: workspaceId && userId ? `fellow:${workspaceId}:user:${userId}` : `fellow:${storedSubdomain}`,
         displayName: buildAccountLabel(userFullName, userEmail, workspaceName, storedSubdomain),
       },
-      grantedScopes: [],
       metadata: compactObject({
         subdomain: storedSubdomain,
         baseUrl: buildFellowBaseUrl(storedSubdomain),
@@ -280,7 +275,7 @@ async function requestFellowJson(input: {
     response = await input.context.fetcher(url, {
       method: input.method,
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "x-api-key": input.context.apiKey,
         ...(input.body === undefined ? {} : { "content-type": "application/json" }),
         "user-agent": providerUserAgent,

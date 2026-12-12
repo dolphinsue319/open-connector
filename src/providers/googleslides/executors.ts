@@ -1,15 +1,18 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { OAuthProviderContext } from "../provider-runtime.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { OAuthProviderContext } from "../provider-executors.ts";
 
 import { compactObject, objectArray, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
+import { revokeAccessToken } from "../gmail/shared/revocation.ts";
 import {
   defineGoogleProviderExecutors,
   googleBearerProxyAuth,
   googleServiceAccountValidator,
 } from "../googledrive/runtime-auth.ts";
 import { googleJsonRequest } from "../googledrive/runtime-request.ts";
-import { defineProviderProxy, providerInputError, ProviderRequestError } from "../provider-runtime.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerInputError, ProviderRequestError } from "../provider-runtime.ts";
 import { googleSlidesOAuthScopes } from "./scopes.ts";
 
 export const slidesApiBaseUrl = "https://slides.googleapis.com/v1";
@@ -360,3 +363,5 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: "https://slides.googleapis.com/v1",
   auth: googleBearerProxyAuth(googleSlidesOAuthScopes),
 });
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

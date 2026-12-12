@@ -1,16 +1,17 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
 import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
 import type { PollDefinition } from "../../triggers/common/poll.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   ProviderRequestError,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   providerUserAgent,
   requiredResponseRecord,
+  providerInputError,
 } from "../provider-runtime.ts";
 import { stripeEvent } from "./trigger-on-event.ts";
 
@@ -126,9 +127,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: stripeApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("stripe-version")) headers.set("stripe-version", stripeApiVersion);
-  },
+  defaultHeaders: { "stripe-version": stripeApiVersion },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -146,7 +145,6 @@ async function validateStripeCredential(
     accountId?: string;
     displayName: string;
   };
-  grantedScopes: string[];
   metadata: Record<string, unknown>;
 }> {
   const payload = requiredResponseRecord(
@@ -167,7 +165,6 @@ async function validateStripeCredential(
       accountId,
       displayName: email ?? accountId ?? "Stripe API Key",
     },
-    grantedScopes: [],
     metadata: compactObject({
       apiBaseUrl: stripeApiBaseUrl,
       apiVersion: stripeApiVersion,
@@ -293,7 +290,7 @@ async function stripeRequest(path: string, input: StripeRequestInput): Promise<u
   appendStripeParams(url.searchParams, input.query);
 
   const headers: Record<string, string> = {
-    authorization: `Bearer ${input.apiKey}`,
+    "authorization": `Bearer ${input.apiKey}`,
     "stripe-version": stripeApiVersion,
     "user-agent": providerUserAgent,
   };
@@ -383,7 +380,7 @@ function mapStripeError(status: number, message: string): ProviderRequestError {
   }
 
   if (status === 400 || status === 404) {
-    return new ProviderRequestError(400, message);
+    return providerInputError(message);
   }
 
   if (status === 429) {

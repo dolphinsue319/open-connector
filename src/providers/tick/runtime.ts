@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import {
   compactObject,
@@ -154,7 +155,6 @@ export async function validateTickCredential(
   await requestTickJson({ credential, path: "/users.json", fetcher, signal, phase: "validate" });
   return {
     profile: { accountId: `tick:${credential.subscriptionId}`, displayName: `Tick ${credential.subscriptionId}` },
-    grantedScopes: [],
     metadata: {
       subscriptionId: credential.subscriptionId,
       email: credential.email,
@@ -219,8 +219,8 @@ async function requestTickJson(input: TickRequestInput): Promise<unknown> {
     const response = await input.fetcher(url, {
       method: input.method ?? "GET",
       headers: {
-        accept: "application/json",
-        authorization: `Token token=${input.credential.apiKey}`,
+        "accept": "application/json",
+        "authorization": `Token token=${input.credential.apiKey}`,
         "content-type": "application/json; charset=utf-8",
         "user-agent": `oomol-connect (${input.credential.email})`,
       },

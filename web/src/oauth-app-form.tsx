@@ -26,6 +26,21 @@ interface OAuthAppDialogProps extends OAuthAppFormProps {
   onOpenChange(open: boolean): void;
 }
 
+interface OAuthClientConfigFormInput {
+  clientId: string;
+  clientSecret: string;
+  fields: CredentialField[];
+  values: Record<string, string>;
+  clearedSecrets: Record<string, boolean>;
+  config?: OAuthConfig;
+}
+
+interface OAuthClientConfigRequest extends ClientConfigFieldValues {
+  clientId: string;
+  clientSecret: string | undefined;
+  requestedScopes: string[] | undefined;
+}
+
 export function OAuthAppDialog(props: OAuthAppDialogProps): ReactNode {
   const t = useTranslate();
   return (
@@ -66,11 +81,14 @@ export function OAuthAppForm(props: OAuthAppFormProps): ReactNode {
   const [extraValues, setExtraValues] = useState(() =>
     initialClientConfigFieldValues(clientConfigFields, props.config),
   );
+  const [clearedSecrets, setClearedSecrets] = useState<Record<string, boolean>>({});
+  const sameClient = configured && clientId.trim() == props.config?.clientId;
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
     setClientId(props.config?.clientId ?? "");
     setClientSecret("");
+    setClearedSecrets({});
     setExtraValues(initialClientConfigFieldValues(clientConfigFields, props.config));
     setStatus(null);
   }, [props.provider.service, props.config?.clientId, clientConfigFields]);
@@ -79,13 +97,17 @@ export function OAuthAppForm(props: OAuthAppFormProps): ReactNode {
     event.preventDefault();
     setStatus(t("providers.oauthClientSettings.saving"));
     try {
-      const { extra, secretExtra } = splitClientConfigFieldValues(clientConfigFields, extraValues);
-      await apiPut(`/api/oauth/configs/${props.provider.service}`, {
-        clientId,
-        clientSecret,
-        extra,
-        secretExtra,
-      });
+      await apiPut(
+        `/api/oauth/configs/${props.provider.service}`,
+        oauthClientConfigRequestBody({
+          clientId,
+          clientSecret,
+          fields: clientConfigFields,
+          values: extraValues,
+          clearedSecrets,
+          config: props.config,
+        }),
+      );
       setStatus(t("providers.oauthClientSettings.saved"));
       props.onRefresh();
       props.onSaved?.();
@@ -127,19 +149,43 @@ export function OAuthAppForm(props: OAuthAppFormProps): ReactNode {
             type="password"
             value={clientSecret}
             onChange={(event) => setClientSecret(event.target.value)}
-            required
+            required={!sameClient || props.config?.missingFields?.includes("clientSecret")}
           />
-          {configured ? <small>{t("providers.oauthClientSettings.storedSecretHint")}</small> : null}
+          {sameClient ? <small>{t("providers.oauthClientSettings.storedSecretHint")}</small> : null}
         </Label>
       ) : null}
-      {clientConfigFields.map((field) => (
-        <CredentialInput
-          key={field.key}
-          field={field}
-          value={extraValues[field.key] ?? ""}
-          onChange={(value) => setExtraValues((previous) => ({ ...previous, [field.key]: value }))}
-        />
-      ))}
+      {clientConfigFields.map((field) => {
+        const storedSecret = sameClient && field.location === "secretExtra";
+        return (
+          <div key={field.key} className="grid gap-2">
+            <CredentialInput
+              field={{
+                ...field,
+                required: field.required && (!storedSecret || !!props.config?.missingFields?.includes(field.key)),
+              }}
+              value={extraValues[field.key] ?? ""}
+              onChange={(value) => {
+                setExtraValues((previous) => ({ ...previous, [field.key]: value }));
+                setClearedSecrets((previous) => ({ ...previous, [field.key]: false }));
+              }}
+            />
+            {storedSecret ? <small>{t("providers.oauthClientSettings.storedSecretHint")}</small> : null}
+            {storedSecret && !field.required ? (
+              <Label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={!!clearedSecrets[field.key]}
+                  onChange={(event) => {
+                    setClearedSecrets((previous) => ({ ...previous, [field.key]: event.target.checked }));
+                    setExtraValues((previous) => ({ ...previous, [field.key]: "" }));
+                  }}
+                />
+                {t("providers.oauthClientSettings.clearSecret", { name: field.label })}
+              </Label>
+            ) : null}
+          </div>
+        );
+      })}
       <div className="button-row">
         <Button type="submit">
           <Settings size={16} />
@@ -200,6 +246,23 @@ export function initialClientConfigFieldValues(
 export interface ClientConfigFieldValues {
   extra: Record<string, string>;
   secretExtra: Record<string, string>;
+}
+
+/** Preserve the same client's scope selection and omit unchanged secrets when saving the form. */
+export function oauthClientConfigRequestBody(input: OAuthClientConfigFormInput): OAuthClientConfigRequest {
+  const clientId = input.clientId.trim();
+  const sameClient = clientId == input.config?.clientId;
+  const { extra, secretExtra } = splitClientConfigFieldValues(input.fields, input.values);
+  for (const key of Object.keys(secretExtra)) {
+    if (!secretExtra[key]?.trim() && !input.clearedSecrets[key]) delete secretExtra[key];
+  }
+  return {
+    clientId,
+    clientSecret: input.clientSecret || undefined,
+    requestedScopes: sameClient ? (input.config?.requestedScopes ?? undefined) : undefined,
+    extra,
+    secretExtra,
+  };
 }
 
 export function splitClientConfigFieldValues(

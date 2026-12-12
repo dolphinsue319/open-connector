@@ -1,6 +1,7 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
 
-import { defineApiKeyProviderExecutors, defineProviderProxy } from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import { validateWiseCredential, wiseActionHandlers, wiseApiBaseUrl } from "./runtime.ts";
 
 const service = "wise";
@@ -12,9 +13,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: wiseApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -22,3 +21,9 @@ export const credentialValidators: CredentialValidators = {
     return validateWiseCredential(input.apiKey, fetcher, signal);
   },
 };
+
+import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
+
+import { wiseEvent } from "./trigger-on-event.ts";
+
+export const triggers: readonly IntegrationDefinition[] = [wiseEvent];

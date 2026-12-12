@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean, optionalRecord, optionalString } from "../../core/cast.ts";
 import { ProviderRequestError, providerUserAgent, runProviderRequest } from "../provider-runtime.ts";
@@ -110,7 +110,6 @@ export async function validateU301Credential(
       accountId: workspaceId,
       displayName: "U301 API Key",
     },
-    grantedScopes: [],
     metadata: compactObject({
       workspaceId,
       validationEndpoint: u301DomainsPath,
@@ -130,8 +129,8 @@ async function u301Request(input: U301RequestInput): Promise<unknown> {
     const response = await input.fetcher(url, {
       method: input.method,
       headers: compactObject({
-        Authorization: `Bearer ${input.apiKey}`,
-        accept: "application/json",
+        "Authorization": `Bearer ${input.apiKey}`,
+        "accept": "application/json",
         "user-agent": providerUserAgent,
         "content-type": input.body === undefined ? undefined : "application/json",
       }) as HeadersInit,

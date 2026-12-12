@@ -5,7 +5,9 @@ import type {
   ProviderProxyExecutor,
 } from "../../core/types.ts";
 
-import { defineProviderExecutors, defineProviderProxy, requireCustomCredential } from "../provider-runtime.ts";
+import { requireCustomCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createPayPalActionContext,
   paypalActionHandlers,
@@ -45,3 +47,9 @@ export const credentialValidators: CredentialValidators = {
     return validatePayPalCredential(input.values, fetcher);
   },
 };
+
+import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
+
+import { paypalEvent } from "./trigger-on-event.ts";
+
+export const triggers: readonly IntegrationDefinition[] = [paypalEvent];

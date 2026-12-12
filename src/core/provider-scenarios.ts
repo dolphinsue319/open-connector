@@ -58,6 +58,7 @@ const scenarioByService = new Map<string, ProviderScenario>([
   ["feishu", "communication"],
   ["feishuappbot", "communication"],
   ["feishucustombot", "communication"],
+  ["lark", "communication"],
   ["figma", "productivity"],
   ["finage", "investment"],
   ["finchina", "investment"],
@@ -113,6 +114,7 @@ const scenarioByService = new Map<string, ProviderScenario>([
   ["telegram", "communication"],
   ["tokenmetrics", "investment"],
   ["tongdaxin", "investment"],
+  ["trading212", "investment"],
   ["trello", "productivity"],
   ["tushare", "investment"],
   ["twelvedata", "investment"],
@@ -120,7 +122,6 @@ const scenarioByService = new Map<string, ProviderScenario>([
   ["triplewhale", "cross-border-ecommerce"],
   ["vercel", "developer"],
   ["shopify", "cross-border-ecommerce"],
-  ["shopifyadmin", "cross-border-ecommerce"],
   ["shopifypartner", "cross-border-ecommerce"],
   ["shopifystorefront", "cross-border-ecommerce"],
   ["shipbob", "cross-border-ecommerce"],
@@ -188,7 +189,7 @@ const scenarioKeywords: ReadonlyArray<readonly [ProviderScenario, readonly strin
 ];
 
 /** Resolve one stable discovery scenario for a provider catalog entry. */
-export function resolveProviderScenario(provider: ProviderDefinition): ProviderScenario {
+export function resolveProviderScenario(provider: Omit<ProviderDefinition, "actions">): ProviderScenario {
   const serviceScenario = scenarioByService.get(compactValue(provider.service));
   if (serviceScenario) {
     return serviceScenario;

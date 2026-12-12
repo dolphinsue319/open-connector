@@ -1,8 +1,11 @@
 import type { RuntimeActionHttpResult } from "../../api/runtime-api.ts";
+import type { D1DatabaseBinding, D1PreparedStatementBinding } from "../../cloudflare/cloudflare-bindings.ts";
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { AesGcmSecretCodec } from "../../secrets/secret-codec.ts";
 import { connectionRequestStoreTests } from "../connection-request-store.cases.ts";
+import { connectionStoreTests } from "../connection-store.cases.ts";
+import { customMcpStoreTests } from "../custom-mcp-store.cases.ts";
 import { RuntimeTokenService } from "../runtime-token-service.ts";
 import { saasProjectStoreTests } from "../saas-project-store.cases.ts";
 import { triggerStoreTests } from "../trigger-store.cases.ts";
@@ -22,7 +25,7 @@ describe("D1RuntimeDatabase", () => {
       secretCodec: new AesGcmSecretCodec("local-test-key"),
     });
 
-    await database.connectionStore.set("github", "default", {
+    const connection = await database.connectionStore.set("github", "default", {
       authType: "api_key",
       apiKey: "github-token",
       values: { apiKey: "github-token" },
@@ -48,6 +51,8 @@ describe("D1RuntimeDatabase", () => {
         metadata: { login: "octocat" },
       },
     });
+    await expect(database.connectionStore.getById(connection.id)).resolves.toEqual(connection);
+    await expect(database.connectionStore.getById("missing-id")).resolves.toBeUndefined();
     await expect(database.oauthClientConfigStore.get("gmail")).resolves.toMatchObject({
       clientId: "client-id",
       clientSecret: "client-secret",
@@ -60,6 +65,7 @@ describe("D1RuntimeDatabase", () => {
     await expect(database.oauthClientConfigStore.list()).resolves.toMatchObject([{ service: "gmail" }]);
 
     await database.connectionStore.delete("github", "default");
+    await expect(database.connectionStore.getById(connection.id)).resolves.toBeUndefined();
     await database.oauthClientConfigStore.delete("gmail");
     await expect(database.connectionStore.get("github", "default")).resolves.toBeUndefined();
     await expect(database.oauthClientConfigStore.get("gmail")).resolves.toBeUndefined();
@@ -125,6 +131,7 @@ describe("D1RuntimeDatabase", () => {
 
     await database.oauthStateStore.set({
       service: "gmail",
+      retirementGeneration: await database.connectionStore.getRetirementGeneration("gmail", "default"),
       state: "state-1",
       createdAt: "2026-06-30T00:00:00.000Z",
     });
@@ -140,11 +147,13 @@ describe("D1RuntimeDatabase", () => {
     const database = new D1RuntimeDatabase(new SqliteD1Database(), { secretCodec: new AesGcmSecretCodec("saas-test") });
     await database.oauthStateStore.set({
       service: "gmail",
+      retirementGeneration: await database.connectionStore.getRetirementGeneration("gmail", "default"),
       state: "expired",
       createdAt: "2026-06-30T00:00:00.000Z",
     });
     await database.oauthStateStore.set({
       service: "gmail",
+      retirementGeneration: await database.connectionStore.getRetirementGeneration("gmail", "default"),
       state: "current",
       createdAt: "2026-06-30T00:00:01.000Z",
     });
@@ -162,6 +171,7 @@ describe("D1RuntimeDatabase", () => {
     });
     await database.oauthStateStore.set({
       service: "github",
+      retirementGeneration: await database.connectionStore.getRetirementGeneration("github", "default"),
       state: "state-1",
       createdAt: "2026-06-30T00:00:00.000Z",
       clientConfig: {
@@ -182,6 +192,7 @@ describe("D1RuntimeDatabase", () => {
   it("stores runtime token hashes and supports verification and revocation", async () => {
     const database = new D1RuntimeDatabase(new SqliteD1Database(), { secretCodec: new AesGcmSecretCodec("saas-test") });
     const tokens = new RuntimeTokenService(database.runtimeTokenStore);
+    await expect(database.runtimeTokenStore.hasAny()).resolves.toBe(false);
 
     const created = await tokens.createToken("Claude Desktop", {
       allowedActions: ["github.*"],
@@ -190,6 +201,7 @@ describe("D1RuntimeDatabase", () => {
       allowedConnections: ["example:work"],
     });
     expect(created.token).toMatch(/^oct_/);
+    await expect(database.runtimeTokenStore.hasAny()).resolves.toBe(true);
     expect(created.record.tokenHash).not.toBe(created.token);
     expect(created.record.allowedConnections).toEqual(["example:work"]);
 
@@ -227,6 +239,7 @@ describe("D1RuntimeDatabase", () => {
     });
 
     await expect(tokens.revokeToken(created.record.id)).resolves.toBe(true);
+    await expect(database.runtimeTokenStore.hasAny()).resolves.toBe(false);
     await expect(tokens.listTokens()).resolves.toEqual([]);
     await expect(tokens.verifyToken(created.token)).resolves.toBe(false);
     await expect(tokens.revokeToken(created.record.id)).resolves.toBe(false);
@@ -296,6 +309,36 @@ describe("D1RuntimeDatabase", () => {
     ]);
 
     expect(results.map((result) => result.kind).sort()).toEqual(["acquired", "in_progress"]);
+  });
+
+  // The claim used to issue its expiry delete, insert, and select as separate
+  // statements, giving a concurrent claim's expiry sweep a window to remove the
+  // competing row between the insert conflict and the select. That surfaced the
+  // internal "record disappeared" error (a 500) instead of the stored result.
+  it("keeps the stored claim when a concurrent expiry sweep removes the competing row", async () => {
+    const d1 = new SqliteD1Database();
+    await d1
+      .prepare(
+        `
+        insert into idempotency_records (key_hash, claim_id, request_hash, state, response_value, created_at, expires_at)
+        values (?, ?, ?, 'in_progress', null, ?, ?)
+      `,
+      )
+      .bind("key-1", "claim-existing", "request-1", "2026-06-29T23:59:59.000Z", "2026-06-30T00:00:01.000Z")
+      .run();
+    const racing = new SweepingD1Database(d1);
+    racing.armSweep("key-1");
+    const database = new D1RuntimeDatabase(racing, { secretCodec: new AesGcmSecretCodec("d1-race-test") });
+
+    await expect(
+      database.idempotencyStore.claim({
+        keyHash: "key-1",
+        requestHash: "request-1",
+        claimId: "claim-racing",
+        now: "2026-06-30T00:00:00.000Z",
+        expiresAt: "2026-07-01T00:00:00.000Z",
+      }),
+    ).resolves.toEqual({ kind: "in_progress" });
   });
 
   it("detects idempotency conflicts and replays completed responses", async () => {
@@ -575,6 +618,90 @@ describe("D1RuntimeDatabase", () => {
     await expect(database.marketplaceStore.getConfig()).resolves.toBeUndefined();
     await expect(database.marketplaceStore.listProviderPreferences()).resolves.toHaveLength(2);
   });
+
+  it("rotates OAuth refresh tokens atomically with their successor", async () => {
+    const database = new D1RuntimeDatabase(new SqliteD1Database(), { secretCodec: new AesGcmSecretCodec("saas-test") });
+    const now = Date.now();
+    const base = {
+      clientId: "client-1",
+      runtimeTokenId: "grant-1",
+      scope: "mcp:access offline_access",
+      issuedAt: new Date(now).toISOString(),
+      expiresAt: now + 3_600_000,
+      refreshExpiresAt: now + 86_400_000,
+    };
+    await database.oauthTokenStore.add({ ...base, tokenHash: "access-1", refreshTokenHash: "refresh-1" });
+
+    const consumed = await database.oauthTokenStore.rotateRefreshToken("refresh-1", {
+      ...base,
+      tokenHash: "access-1b",
+      refreshTokenHash: "refresh-1b",
+    });
+    expect(consumed).toMatchObject({
+      tokenHash: "access-1",
+      clientId: "client-1",
+      refreshTokenHash: "refresh-1",
+      refreshConsumedAt: expect.any(Number),
+    });
+    await expect(database.oauthTokenStore.findByAccessTokenHash("access-1b")).resolves.toMatchObject({
+      tokenHash: "access-1b",
+      refreshTokenHash: "refresh-1b",
+    });
+
+    // The consumed row stays findable by hash (with refreshConsumedAt set)
+    // so a replayed token maps back to its grant, but a second rotation
+    // fails and inserts nothing.
+    await expect(
+      database.oauthTokenStore.rotateRefreshToken("refresh-1", {
+        ...base,
+        tokenHash: "access-1c",
+        refreshTokenHash: "refresh-1c",
+      }),
+    ).resolves.toBeUndefined();
+    await expect(database.oauthTokenStore.findByAccessTokenHash("access-1c")).resolves.toBeUndefined();
+  });
+
+  it("deletes fully expired tokens, including consumed refresh rows", async () => {
+    const database = new D1RuntimeDatabase(new SqliteD1Database(), { secretCodec: new AesGcmSecretCodec("saas-test") });
+    const now = Date.now();
+    await database.oauthTokenStore.add({
+      tokenHash: "gone",
+      clientId: "client-1",
+      runtimeTokenId: "grant-1",
+      scope: "mcp:access",
+      issuedAt: new Date(now - 120_000).toISOString(),
+      expiresAt: now - 60_000,
+    });
+    await database.oauthTokenStore.add({
+      tokenHash: "kept",
+      refreshTokenHash: "kept-refresh",
+      clientId: "client-1",
+      runtimeTokenId: "grant-1",
+      scope: "mcp:access offline_access",
+      issuedAt: new Date(now - 120_000).toISOString(),
+      expiresAt: now - 60_000,
+      refreshExpiresAt: now + 60_000,
+    });
+    // A consumed refresh token is swept on the same refreshExpiresAt clock:
+    // once that passes it is cleaned up like any other row.
+    await database.oauthTokenStore.add({
+      tokenHash: "consumed",
+      refreshTokenHash: "consumed-refresh",
+      clientId: "client-1",
+      runtimeTokenId: "grant-1",
+      scope: "mcp:access offline_access",
+      issuedAt: new Date(now - 120_000).toISOString(),
+      expiresAt: now - 60_000,
+      refreshExpiresAt: now - 1_000,
+      refreshConsumedAt: now - 90_000,
+    });
+    await database.oauthTokenStore.deleteExpired(now);
+    await expect(database.oauthTokenStore.findByAccessTokenHash("gone")).resolves.toBeUndefined();
+    await expect(database.oauthTokenStore.findByAccessTokenHash("kept")).resolves.toMatchObject({
+      tokenHash: "kept",
+    });
+    await expect(database.oauthTokenStore.findByAccessTokenHash("consumed")).resolves.toBeUndefined();
+  });
 });
 
 function createRun(id: string, startedAt: string, actionId = "hackernews.get_top_stories", service = "hackernews") {
@@ -608,6 +735,105 @@ describe("D1 connection requests", () => {
     database = new D1RuntimeDatabase(new SqliteD1Database(), { secretCodec: new AesGcmSecretCodec("saas-test") });
   });
   connectionRequestStoreTests(() => database);
+  connectionStoreTests(() => database);
+  customMcpStoreTests(() => database);
   triggerStoreTests(() => database);
   saasProjectStoreTests(() => database);
 });
+
+/**
+ * A D1 database double that lets another instance's expiry sweep run between the
+ * claim's standalone statements, which is the interleaving a transactional batch
+ * removes. The sweep fires only after a conflicting insert on the standalone
+ * path; a batched claim has no such window.
+ */
+class SweepingD1Database implements D1DatabaseBinding {
+  private sweepKeyHash: string | undefined;
+  private readonly database: SqliteD1Database;
+
+  constructor(database: SqliteD1Database) {
+    this.database = database;
+  }
+
+  armSweep(keyHash: string): void {
+    this.sweepKeyHash = keyHash;
+  }
+
+  prepare(query: string): D1PreparedStatementBinding {
+    return new SweepingPreparedStatement(this, this.database.prepare(query), query);
+  }
+
+  async batch(statements: D1PreparedStatementBinding[]): Promise<{ results: Record<string, unknown>[] | null }[]> {
+    // Sweep after a conflicting batched insert too, before the caller can issue
+    // any standalone lookup. Otherwise a claim that leaves its select outside
+    // the transaction would still pass this test while keeping the race.
+    const insertIndex = statements.findIndex(
+      (statement) =>
+        statement instanceof SweepingPreparedStatement &&
+        this.sweepKeyHash !== undefined &&
+        statement.insertKeyHash() === this.sweepKeyHash,
+    );
+    const results = await this.database.batch(statements);
+    if (insertIndex !== -1 && (results[insertIndex]?.results?.length ?? 0) === 0) {
+      await this.sweepAfterInsertConflict(String(this.sweepKeyHash));
+    }
+    return results;
+  }
+
+  async sweepAfterInsertConflict(keyHash: string): Promise<void> {
+    if (this.sweepKeyHash !== keyHash) {
+      return;
+    }
+    this.sweepKeyHash = undefined;
+    await this.database.prepare("delete from idempotency_records where key_hash = ?").bind(keyHash).run();
+  }
+}
+
+class SweepingPreparedStatement implements D1PreparedStatementBinding {
+  private readonly owner: SweepingD1Database;
+  private readonly statement: D1PreparedStatementBinding & { readRows?(): Record<string, unknown>[] };
+  private readonly query: string;
+  private readonly values: unknown[];
+
+  constructor(
+    owner: SweepingD1Database,
+    statement: D1PreparedStatementBinding & { readRows?(): Record<string, unknown>[] },
+    query: string,
+    values: unknown[] = [],
+  ) {
+    this.owner = owner;
+    this.statement = statement;
+    this.query = query;
+    this.values = values;
+  }
+
+  bind(...values: unknown[]): D1PreparedStatementBinding {
+    return new SweepingPreparedStatement(this.owner, this.statement.bind(...values), this.query, values);
+  }
+
+  first<T = Record<string, unknown>>(): Promise<T | null> {
+    return this.statement.first<T>();
+  }
+
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }> {
+    return this.statement.all<T>();
+  }
+
+  /** The key this statement would insert, when it is an idempotency insert. */
+  insertKeyHash(): string | undefined {
+    return this.query.includes("insert into idempotency_records") ? String(this.values[0]) : undefined;
+  }
+
+  async run(): Promise<{ success: boolean; meta: { changes?: number } }> {
+    const result = await this.statement.run();
+    if (this.query.includes("insert into idempotency_records") && (result.meta.changes ?? 0) === 0) {
+      await this.owner.sweepAfterInsertConflict(String(this.values[0]));
+    }
+    return result;
+  }
+
+  // The D1 test double executes batch statements through this hook.
+  readRows(): Record<string, unknown>[] {
+    return this.statement.readRows?.() ?? [];
+  }
+}

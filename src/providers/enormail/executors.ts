@@ -1,12 +1,12 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { optionalRecord, optionalString } from "../../core/cast.ts";
 import { encodePathSegment } from "../../core/request.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   basicAuthorizationHeader,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   providerResponseError,
   ProviderRequestError,
   providerUserAgent,
@@ -30,8 +30,8 @@ async function request(
     const response = await context.fetcher(url, {
       signal,
       headers: {
-        authorization: basicAuthorizationHeader(`${context.apiKey}:`),
-        accept: "application/json",
+        "authorization": basicAuthorizationHeader(`${context.apiKey}:`),
+        "accept": "application/json",
         "user-agent": providerUserAgent,
       },
     });
@@ -129,7 +129,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: optionalString(account.id),
         displayName: name || optionalString(account.email) || "Enormail Account",
       },
-      grantedScopes: [],
       metadata: { accountId: optionalString(account.id), apiBaseUrl: baseUrl },
     };
   },
@@ -140,7 +139,5 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl,
   auth: { type: "api_key_basic", suffix: ":" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });

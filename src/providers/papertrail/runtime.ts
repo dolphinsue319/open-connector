@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import { compactObject, optionalBoolean, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
 import { readProviderTextBody } from "../provider-runtime.ts";
@@ -148,7 +149,6 @@ export async function validatePapertrailCredential(
   );
   return {
     profile: { accountId: "papertrail", displayName: "Papertrail API Token" },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: papertrailApiBaseUrl,
       validationEndpoint: "/api/v1/systems.json",
@@ -171,7 +171,7 @@ async function requestPapertrail(input: PapertrailRequestInput): Promise<unknown
     const response = await input.fetcher(url, {
       method: input.method ?? "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
         "x-papertrail-token": input.apiKey,

@@ -1,15 +1,12 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-executors.ts";
 
 import { compactObject, looseArray, optionalBoolean, optionalRecord, optionalString } from "../../core/cast.ts";
 import { encodePathSegment } from "../../core/request.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  providerUserAgent,
-  ProviderRequestError,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerUserAgent, ProviderRequestError } from "../provider-runtime.ts";
 
 const service = "workos";
 const workosApiBaseUrl = "https://api.workos.com";
@@ -19,9 +16,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: workosApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 type WorkosActionHandler = ProviderRuntimeHandler<ApiKeyProviderContext>;
@@ -138,7 +133,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: "workos-api-key",
         displayName: "WorkOS API Key",
       },
-      grantedScopes: [],
       metadata: {
         apiBaseUrl: workosApiBaseUrl,
         validationEndpoint: "/organizations?limit=1",
@@ -242,8 +236,8 @@ async function workosRequest(input: {
 
 function workosHeaders(apiKey: string, extraHeaders: Record<string, string>): Headers {
   return new Headers({
-    accept: "application/json",
-    authorization: `Bearer ${apiKey}`,
+    "accept": "application/json",
+    "authorization": `Bearer ${apiKey}`,
     "user-agent": providerUserAgent,
     ...extraHeaders,
   });

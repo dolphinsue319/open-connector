@@ -4,21 +4,26 @@ import type {
   ProviderExecutors,
   ProviderProxyExecutor,
 } from "../../core/types.ts";
-import type { TrelloActionContext } from "./runtime.ts";
+import type { TrelloActionContext, TrelloAuth } from "./runtime.ts";
 
+import { defineProviderExecutors } from "../provider-executors.ts";
 import {
-  createProviderFetch,
   createProviderProxyUrl,
-  defineProviderExecutors,
   normalizeProviderProxyHeaders,
-  ProviderRequestError,
-  providerUserAgent,
   readProviderProxyErrorMessage,
   readProviderProxyResponse,
-  requireCustomCredential,
   toProviderProxyError,
-} from "../provider-runtime.ts";
-import { trelloActionHandlers, trelloApiBaseUrl, validateTrelloCredential } from "./runtime.ts";
+} from "../provider-proxy.ts";
+import { createProviderFetch, ProviderRequestError, providerUserAgent } from "../provider-runtime.ts";
+import {
+  trelloActionHandlers,
+  trelloAuthorization,
+  trelloBaseUrl,
+  trelloResponseErrorCode,
+  trelloBearerAuth,
+  validateTrelloCredential,
+  validateTrelloOAuthCredential,
+} from "./runtime.ts";
 
 const service = "trello";
 
@@ -29,26 +34,35 @@ export const executors: ProviderExecutors = defineProviderExecutors<TrelloAction
   handlers: trelloActionHandlers,
   skipDnsValidation: true,
   async createContext(context: ExecutionContext, fetcher: typeof fetch): Promise<TrelloActionContext> {
-    const credential = await context.getCredential(service);
-    if (credential?.authType !== "custom_credential") {
-      throw new ProviderRequestError(401, "Configure trello custom credentials first.");
-    }
     return {
-      apiKey: credential.values.apiKey,
-      apiToken: credential.values.apiToken,
+      auth: await requireTrelloAuth(context),
       fetcher,
       signal: context.signal,
+      transitFiles: context.transitFiles,
     };
   },
 });
 
+async function requireTrelloAuth(context: ExecutionContext): Promise<TrelloAuth> {
+  const credential = await context.getCredential(service);
+  if (credential?.authType === "oauth2") {
+    return trelloBearerAuth(credential);
+  }
+  if (credential?.authType === "custom_credential") {
+    return { type: "key", apiKey: credential.values.apiKey, apiToken: credential.values.apiToken };
+  }
+  throw new ProviderRequestError(401, "Connect trello with OAuth or configure custom credentials first.");
+}
+
 export const proxy: ProviderProxyExecutor = async (input, context) => {
   try {
-    const credential = await requireCustomCredential(context, service);
-    const url = createProviderProxyUrl(trelloApiBaseUrl, input.endpoint, input.query);
-    url.searchParams.set("key", credential.values.apiKey);
-    url.searchParams.set("token", credential.values.apiToken);
+    const auth = await requireTrelloAuth(context);
+    const url = createProviderProxyUrl(trelloBaseUrl(auth), input.endpoint, input.query);
+    url.searchParams.delete("key");
+    url.searchParams.delete("token");
     const headers = normalizeProviderProxyHeaders(input.headers);
+    // Trello attachment downloads require header authentication, unlike metadata reads.
+    headers.set("authorization", trelloAuthorization(auth));
     headers.set("user-agent", providerUserAgent);
 
     const init: RequestInit = {
@@ -66,7 +80,12 @@ export const proxy: ProviderProxyExecutor = async (input, context) => {
     const response = await trelloFetch(url, init);
     if (!response.ok) {
       const text = await readProviderProxyErrorMessage(response, "");
-      throw new ProviderRequestError(response.status, text || `Trello request failed with HTTP ${response.status}`);
+      throw new ProviderRequestError(
+        response.status,
+        text || `Trello request failed with HTTP ${response.status}`,
+        undefined,
+        trelloResponseErrorCode(auth, response.status, text),
+      );
     }
     return { ok: true, response: await readProviderProxyResponse(response) };
   } catch (error) {
@@ -74,6 +93,13 @@ export const proxy: ProviderProxyExecutor = async (input, context) => {
   }
 };
 
+import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
+
+import { trelloModelEvent } from "./trigger-on-model-event.ts";
+
 export const credentialValidators: CredentialValidators = {
   customCredential: validateTrelloCredential,
+  oauth2: validateTrelloOAuthCredential,
 };
+
+export const triggers: readonly IntegrationDefinition[] = [trelloModelEvent];

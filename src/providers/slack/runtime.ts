@@ -1,6 +1,6 @@
 import type { CredentialValidators, ProviderExecutors } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { OAuthProviderContext } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { OAuthProviderContext } from "../provider-executors.ts";
 import type { SlackNormalizedConversationType } from "./constants.ts";
 
 import {
@@ -13,10 +13,11 @@ import {
   optionalStringArray,
   requiredString,
 } from "../../core/cast.ts";
-import { assertPublicHttpUrl, readBoundedResponseBytes } from "../../core/request.ts";
+import { assertPublicHttpUrl, readBoundedResponseBytes, storeResponseInTransit } from "../../core/request.ts";
+import { readOAuthScopes } from "../../oauth/oauth-scopes.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
 import {
   createProviderTimeout,
-  defineProviderExecutors,
   isAbortLikeError,
   ProviderRequestError,
   providerInputError,
@@ -32,7 +33,10 @@ import { slackConversationTypes } from "./constants.ts";
 export const slackApiBaseUrl = "https://slack.com/api";
 const slackFileUrlMaxBytes = 100 * 1024 * 1024;
 
-type SlackActionContext = Omit<OAuthProviderContext, "providerSecret" | "tokenType">;
+interface SlackActionContext extends Omit<OAuthProviderContext, "providerSecret" | "tokenType"> {
+  /** Stored OAuth response metadata; empty for API-key credentials. */
+  metadata: Record<string, unknown>;
+}
 type SlackOAuthTokenKind = "bot" | "user";
 
 interface SlackPayloadError {
@@ -63,6 +67,7 @@ export function defineSlackProviderExecutors(
     async createContext(context, fetcher): Promise<SlackActionContext> {
       const credential = await context.getCredential(service);
       let accessToken: string;
+      let metadata: Record<string, unknown> = {};
       if (credential?.authType === "oauth2") {
         if (readSlackTokenKind(credential.accessToken, credential.metadata) != tokenKind) {
           throw new ProviderRequestError(
@@ -71,6 +76,7 @@ export function defineSlackProviderExecutors(
           );
         }
         accessToken = credential.accessToken;
+        metadata = credential.metadata;
       } else if (credential?.authType === "api_key") {
         // A pasted token was authorized by no OAuth flow, so the user/bot flow
         // gate above has nothing to check for it; Slack enforces its own
@@ -83,6 +89,7 @@ export function defineSlackProviderExecutors(
       const providerContext: SlackActionContext = {
         accessToken,
         fetcher,
+        metadata,
         signal: context.signal,
       };
       if (context.transitFiles) {
@@ -160,6 +167,9 @@ export const slackActionHandlers: ProviderActionHandlers<"slack", SlackActionHan
   get_reactions(input, context) {
     return slackGetReactions(input, context);
   },
+  list_reactions(input, context) {
+    return slackListReactions(input, context);
+  },
   upload_file(input, context) {
     return slackUploadFile(input, context);
   },
@@ -195,7 +205,7 @@ export const slackCredentialValidators: CredentialValidators = {
 
     return {
       profile: slackCredentialProfile(payload),
-      grantedScopes: responseScopes.length > 0 ? responseScopes : input.profile.grantedScopes,
+      grantedScopes: responseScopes ?? input.profile.grantedScopes,
       metadata: {
         currentAccount: payload,
       },
@@ -246,6 +256,28 @@ function slackCredentialProfile(payload: SlackAuthTestPayload): { accountId: str
 async function slackGetCurrentUser(context: SlackActionContext): Promise<unknown> {
   const identity = readSlackAuthTestIdentity(await slackAuthTest(context));
   return { teamId: identity.teamId, userId: identity.userId, isBot: identity.botId !== undefined };
+}
+
+/** Read the workspace and installer from stored OAuth metadata. */
+export async function slackbotInstallationHandler(
+  _input: Record<string, unknown>,
+  context: SlackActionContext,
+): Promise<unknown> {
+  const team = optionalRecord(context.metadata.team);
+  const authedUser = optionalRecord(context.metadata.authed_user);
+  const teamId = optionalString(team?.id);
+  const authedUserId = optionalString(authedUser?.id);
+  const botUserId = optionalString(context.metadata.bot_user_id);
+  if (!teamId || !authedUserId || !botUserId) {
+    return null;
+  }
+  return {
+    teamId,
+    teamName: optionalString(team?.name) ?? null,
+    authedUserId,
+    botUserId,
+    appId: optionalString(context.metadata.app_id) ?? null,
+  };
 }
 
 async function slackListChannels(input: Record<string, unknown>, context: SlackActionContext): Promise<unknown> {
@@ -551,16 +583,15 @@ async function slackListUsers(input: Record<string, unknown>, context: SlackActi
     url.searchParams.set("include_locale", String(input.includeLocale));
   }
 
-  const payload = await slackGetJson<{
-    ok: boolean;
-    members?: Array<Record<string, unknown>>;
-    response_metadata?: { next_cursor?: string };
-    error?: string;
-  }>(url, context);
+  const payload = await slackGetJson<SlackPayloadError & { members?: unknown }>(url, context);
 
   return {
-    users: (payload.members ?? []).map((member) => normalizeUser(member)),
-    nextCursor: normalizeNextCursor(payload.response_metadata?.next_cursor),
+    users: requireSlackArray(payload.members, "users.list members").map((member) => {
+      const row = requiredResponseRecord(member, "users.list member");
+      requireSlackId(row.id, "users.list member id");
+      return normalizeUser(row);
+    }),
+    nextCursor: normalizeNextCursor(readSlackNextCursor(payload, "users.list")),
   };
 }
 
@@ -725,6 +756,33 @@ async function slackGetReactions(input: Record<string, unknown>, context: SlackA
   };
 }
 
+async function slackListReactions(input: Record<string, unknown>, context: SlackActionContext): Promise<unknown> {
+  const url = slackApiUrl("reactions.list");
+  url.searchParams.set("limit", String(input.limit ?? 100));
+  if (input.userId != null) {
+    url.searchParams.set("user", String(input.userId));
+  }
+  if (input.cursor != null) {
+    url.searchParams.set("cursor", String(input.cursor));
+  }
+  if (typeof input.full === "boolean") {
+    url.searchParams.set("full", String(input.full));
+  }
+
+  const payload = await slackGetJson<SlackPayloadError & { items?: unknown }>(url, context);
+
+  return {
+    items: requireSlackArray(payload.items, "reactions.list items").map((item) => {
+      const record = optionalRecord(item);
+      if (!record) {
+        throw slackResponseError("reactions.list item");
+      }
+      return normalizeSlackReactionItem(record);
+    }),
+    nextCursor: normalizeNextCursor(readSlackNextCursor(payload, "reactions.list")),
+  };
+}
+
 async function slackUploadFile(input: Record<string, unknown>, context: SlackActionContext): Promise<unknown> {
   const content = await resolveSlackFileContent(input, context);
   const filename = String(input.filename);
@@ -840,7 +898,7 @@ async function slackDownloadFile(input: Record<string, unknown>, context: SlackA
     }
 
     const response = await context.fetcher(url, {
-      headers: { authorization: `Bearer ${context.accessToken}`, "user-agent": providerUserAgent },
+      headers: { "authorization": `Bearer ${context.accessToken}`, "user-agent": providerUserAgent },
       signal,
     });
     try {
@@ -855,14 +913,14 @@ async function slackDownloadFile(input: Record<string, unknown>, context: SlackA
       if (mimeType.split(";")[0]?.trim().toLowerCase() === "text/html" && metadata.mimetype !== "text/html") {
         throw providerResponseError("Slack returned an HTML page instead of the requested file");
       }
-      const bytes = await readBoundedResponseBytes(response, {
-        maxBytes: transitFiles.maxBytes,
+      const name = optionalString(metadata.name) ?? fileId;
+      const file = await storeResponseInTransit(response, transitFiles, {
+        name,
+        mimeType,
         fieldName: "Slack file download",
         createError: (message) => new ProviderRequestError(413, message),
+        signal,
       });
-      signal.throwIfAborted();
-      const name = optionalString(metadata.name) ?? fileId;
-      const file = await transitFiles.create(new File([Uint8Array.from(bytes)], name, { type: mimeType }));
       return { fileId, file };
     } finally {
       await response.body?.cancel().catch(() => undefined);
@@ -972,7 +1030,7 @@ function buildReactionPayload(input: Record<string, unknown>): Record<string, un
 async function resolveSlackFileContent(
   input: Record<string, unknown>,
   context: SlackActionContext,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const fileUrl = requiredString(input.fileUrl, "fileUrl", (message) => new ProviderRequestError(400, message));
   assertFetchableFileUrl(fileUrl);
   const timeout = createProviderTimeout(context.signal);
@@ -1005,12 +1063,11 @@ async function resolveSlackFileContent(
 async function uploadSlackFileContent(
   uploadUrl: string,
   filename: string,
-  content: Uint8Array,
+  content: Uint8Array<ArrayBuffer>,
   mimeType: string | undefined,
   context: SlackActionContext,
 ): Promise<void> {
-  const bytes = new Uint8Array(content);
-  const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const body = new Blob([content]);
   const response = await context.fetcher(uploadUrl, {
     method: "POST",
     headers: {
@@ -1032,13 +1089,6 @@ function normalizeNextCursor(cursor: string | undefined): string | null {
   return cursor ? cursor : null;
 }
 
-function readSlackScopes(value: unknown): string[] {
-  return (optionalString(value) ?? "")
-    .split(",")
-    .map((scope) => scope.trim())
-    .filter(Boolean);
-}
-
 function readSlackTokenKind(accessToken: string, metadata: Record<string, unknown>): SlackOAuthTokenKind | undefined {
   const rawTokenType = metadata.rawTokenType;
   if (rawTokenType == "bot") {
@@ -1056,19 +1106,18 @@ function readSlackTokenKind(accessToken: string, metadata: Record<string, unknow
   return undefined;
 }
 
-function readSlackCredentialScopes(accessToken: string, metadata: Record<string, unknown>): string[] {
+function readSlackCredentialScopes(accessToken: string, metadata: Record<string, unknown>): string[] | undefined {
   switch (readSlackTokenKind(accessToken, metadata)) {
-    case "user":
-      return uniqueSlackScopes(readSlackScopes(optionalRecord(metadata.authed_user)?.scope ?? metadata.scope));
+    case "user": {
+      const user = optionalRecord(metadata.authed_user);
+      const scope = user ? user.scope : metadata.scope;
+      return readOAuthScopes(scope);
+    }
     case "bot":
-      return uniqueSlackScopes(readSlackScopes(metadata.scope));
+      return readOAuthScopes(metadata.scope);
     default:
-      return [];
+      return undefined;
   }
-}
-
-function uniqueSlackScopes(scopes: string[]): string[] {
-  return [...new Set(scopes)];
 }
 
 function normalizeScheduledPostAt(value: number | string | undefined, fallback: number): number {
@@ -1316,6 +1365,42 @@ function normalizeSlackReaction(reaction: Record<string, unknown>): Record<strin
   });
 }
 
+/**
+ * Normalize one `reactions.list` item. A message item keeps its conversation,
+ * its permalink and the message as `normalizeSlackMessage` reads it, so the
+ * reactions ride on the message as they do on a history row. A file item
+ * keeps the file ID and the reactions on the file; a file comment item also
+ * keeps the comment ID, and the reactions are the comment's.
+ */
+function normalizeSlackReactionItem(item: Record<string, unknown>): Record<string, unknown> {
+  const type = requireSlackId(item.type, "reactions.list item type");
+  if (type === "message") {
+    const message = requiredResponseRecord(item.message, "reactions.list item message");
+    return compactObject({
+      type,
+      channelId: requireSlackId(item.channel, "reactions.list item channel"),
+      message: normalizeSlackMessage(message),
+      permalink: optionalString(message.permalink),
+    });
+  }
+  if (type !== "file" && type !== "file_comment") {
+    throw slackResponseError("reactions.list item type");
+  }
+
+  const file = requiredResponseRecord(item.file, "reactions.list item file");
+  const comment =
+    type === "file_comment" ? requiredResponseRecord(item.comment, "reactions.list item comment") : undefined;
+  const target = comment ?? file;
+  const reactions = Array.isArray(target.reactions) ? target.reactions : undefined;
+
+  return compactObject({
+    type,
+    fileId: requireSlackId(file.id, "reactions.list item file id"),
+    commentId: comment ? requireSlackId(comment.id, "reactions.list item comment id") : undefined,
+    reactions: reactions?.map((reaction) => normalizeSlackReaction(optionalRecord(reaction) ?? {})),
+  });
+}
+
 function normalizeSearchMessageMatch(match: Record<string, unknown>, includeRaw = false): Record<string, unknown> {
   const channel = optionalRecord(match.channel) ?? {};
 
@@ -1375,7 +1460,7 @@ function slackApiUrl(method: string): URL {
 
 function slackHeaders(accessToken: string): Record<string, string> {
   return {
-    authorization: `Bearer ${accessToken}`,
+    "authorization": `Bearer ${accessToken}`,
     "content-type": "application/json",
     "user-agent": providerUserAgent,
   };

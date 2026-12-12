@@ -1,11 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext } from "../provider-executors.ts";
 
 import { optionalNumber, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors, mapProviderActionHandlers } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  mapProviderActionHandlers,
   ProviderRequestError,
   providerUserAgent,
   requiredResponseRecord,
@@ -80,7 +79,6 @@ export const credentialValidators: CredentialValidators = {
     const name = [optionalString(user.firstname), optionalString(user.lastname)].filter(Boolean).join(" ").trim();
     return {
       profile: { accountId: String(id), displayName: name || "Navigatr Account" },
-      grantedScopes: [],
       metadata: { apiBaseUrl },
     };
   },
@@ -90,9 +88,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: apiBaseUrl,
   auth: { type: "api_key_header", name: "X-Access-Token" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 async function requestNavigatr(
   apiKey: string,
@@ -112,7 +108,7 @@ async function requestNavigatr(
       method,
       headers: {
         "X-Access-Token": apiKey,
-        accept: "application/json",
+        "accept": "application/json",
         "content-type": "application/json",
         "user-agent": providerUserAgent,
       },

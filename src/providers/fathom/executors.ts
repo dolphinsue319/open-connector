@@ -1,13 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean, optionalInteger, optionalString } from "../../core/cast.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  providerUserAgent,
-  ProviderRequestError,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerUserAgent, ProviderRequestError } from "../provider-runtime.ts";
 
 const service = "fathom";
 const fathomApiBaseUrl = "https://api.usefathom.com";
@@ -205,9 +202,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: fathomApiBaseUrl,
   auth: { type: "api_key_authorization", prefix: "Bearer " },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {
@@ -233,7 +228,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: accountId ? `fathom:account:${accountId}` : "fathom",
         displayName: name ?? email ?? "Fathom API Token",
       },
-      grantedScopes: [],
       metadata: compactObject({
         validationEndpoint: fathomValidationPath,
         accountId,
@@ -283,8 +277,8 @@ async function fathomFetch(input: FathomRequestOptions): Promise<Response> {
 
 function fathomHeaders(apiKey: string, hasBody: boolean): Record<string, string> {
   return {
-    accept: "application/json",
-    authorization: `Bearer ${apiKey}`,
+    "accept": "application/json",
+    "authorization": `Bearer ${apiKey}`,
     ...(hasBody ? { "content-type": "application/x-www-form-urlencoded" } : {}),
     "user-agent": providerUserAgent,
   };

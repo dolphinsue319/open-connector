@@ -7,21 +7,25 @@ import type {
 } from "../../core/types.ts";
 import type { IntegrationDefinition } from "../../triggers/common/integration.ts";
 import type { PollDefinition } from "../../triggers/common/poll.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
-import { compactObject } from "../../core/cast.ts";
+import { compactObject, optionalNumber, optionalString } from "../../core/cast.ts";
+import { encodePathSegment } from "../../core/request.ts";
+import { requireBearerCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import {
+  createProviderProxyUrl,
+  normalizeProviderProxyHeaders,
+  readProviderProxyErrorMessage,
+  readProviderProxyResponse,
+  toProviderProxyError,
+} from "../provider-proxy.ts";
 import {
   createProviderFetch,
-  createProviderProxyUrl,
-  defineProviderExecutors,
-  normalizeProviderProxyHeaders,
   providerInputError,
   ProviderRequestError,
   providerUserAgent,
-  readProviderProxyErrorMessage,
-  readProviderProxyResponse,
-  requireBearerCredential,
-  toProviderProxyError,
+  requiredInputString,
   withRetryAfterSeconds,
 } from "../provider-runtime.ts";
 import { notionDatabasePageEvent } from "./trigger-on-database-page-event.ts";
@@ -137,6 +141,50 @@ export const notionActionHandlers: ProviderActionHandlers<"notion", NotionAction
   },
   list_comments(input, context): Promise<unknown> {
     return notionListComments(input, context.accessToken, context.fetcher);
+  },
+  list_views(input, context): Promise<unknown> {
+    const databaseId = optionalString(input.databaseId);
+    const dataSourceId = optionalString(input.dataSourceId);
+    if (!databaseId && !dataSourceId) {
+      throw providerInputError("databaseId or dataSourceId is required");
+    }
+    return notionRequest<NotionObject>(
+      context.accessToken,
+      {
+        path: "/views",
+        query: {
+          database_id: databaseId,
+          data_source_id: dataSourceId,
+          page_size: optionalNumber(input.pageSize),
+          start_cursor: optionalString(input.startCursor),
+        },
+      },
+      context.fetcher,
+    );
+  },
+  retrieve_view(input, context): Promise<unknown> {
+    return notionRequest<NotionObject>(
+      context.accessToken,
+      { path: `/views/${encodePathSegment(requiredInputString(input.viewId, "viewId"))}` },
+      context.fetcher,
+    );
+  },
+  update_view(input, context): Promise<unknown> {
+    return notionRequest<NotionObject>(
+      context.accessToken,
+      {
+        method: "PATCH",
+        path: `/views/${encodePathSegment(requiredInputString(input.viewId, "viewId"))}`,
+        body: {
+          name: input.name,
+          filter: input.filter,
+          sorts: input.sorts,
+          quick_filters: input.quick_filters,
+          configuration: input.configuration,
+        },
+      },
+      context.fetcher,
+    );
   },
   create_comment(input, context): Promise<unknown> {
     return notionCreateComment(input, context.accessToken, context.fetcher);
@@ -333,8 +381,13 @@ async function notionSearch(input: Record<string, unknown>, accessToken: string,
     {
       method: "POST",
       path: "/search",
+      query: {
+        filter_properties: Array.isArray(input.filterProperties)
+          ? input.filterProperties.map((value) => requiredInputString(value, "filterProperties"))
+          : undefined,
+      },
       body: compactObject({
-        query: String(input.query),
+        query: optionalString(input.query),
         filter: asObject(input.filter),
         sort: asObject(input.sort),
         page_size: asNumber(input.pageSize),
@@ -811,7 +864,7 @@ async function notionQueryDataSource(input: Record<string, unknown>, accessToken
         sorts: Array.isArray(input.sorts) ? input.sorts : undefined,
         page_size: asNumber(input.pageSize),
         start_cursor: asNonEmptyString(input.startCursor),
-        in_trash: typeof input.in_trash === "boolean" ? input.in_trash : undefined,
+        is_archived: typeof input.is_archived === "boolean" ? input.is_archived : undefined,
         result_type: asNonEmptyString(input.result_type),
       }),
     },
@@ -917,7 +970,7 @@ async function notionRequest<T>(accessToken: string, input: NotionRequestInput, 
 
 function buildNotionHeaders(accessToken: string, path: string, hasBody: boolean) {
   const headers: Record<string, string> = {
-    authorization: `Bearer ${accessToken}`,
+    "authorization": `Bearer ${accessToken}`,
     "notion-version": notionCoreVersion,
   };
   if (hasBody) {
@@ -997,9 +1050,22 @@ function buildCreatePageBody(input: Record<string, unknown>) {
     throw new ProviderRequestError(400, "markdown cannot be used with children");
   }
 
+  if ((parent?.page_id || (!parent && parentId)) && properties) {
+    const unsupported = Object.keys(properties).filter((key) => key !== "title");
+    if (unsupported.length > 0) {
+      throw new ProviderRequestError(
+        400,
+        `A page parent only supports properties.title; unsupported properties: ${unsupported.join(", ")}. Use parentId + title for a child page, or parent: {data_source_id: "..."} with properties matching the data source schema.`,
+      );
+    }
+  }
+
   if (parent) {
     if (typeof input.title === "string") {
-      throw new ProviderRequestError(400, "title cannot be used with parent; use properties instead");
+      throw new ProviderRequestError(
+        400,
+        "title cannot be used with parent. For a child page, use parentId + title and omit parent; otherwise put the title in properties.",
+      );
     }
     if (parentId && !isSamePageParent(parent, parentId)) {
       throw new ProviderRequestError(400, "parent and parentId must describe the same page parent");

@@ -1,15 +1,23 @@
+import type * as FsPromises from "node:fs/promises";
+
 import * as fs from "node:fs";
-import { mkdtemp, readdir, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, opendir, readdir, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectScopeIsolation } from "./transit-file-scope.cases.ts";
 import { TransitFileError } from "./transit-file-store.ts";
 import { TransitFileService } from "./transit-files.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
   return { ...actual, createWriteStream: vi.fn(actual.createWriteStream) };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return { ...actual, opendir: vi.fn(actual.opendir) };
 });
 
 const roots: string[] = [];
@@ -21,6 +29,10 @@ afterEach(async () => {
 });
 
 describe("TransitFileService", () => {
+  it("binds files to a scope", async () => {
+    await expectScopeIsolation((await createService()).service);
+  });
+
   it("rejects a locked source without opening a destination", async () => {
     const { rootDir, service } = await createService();
     const body = new ReadableStream<Uint8Array>();
@@ -207,6 +219,75 @@ describe("TransitFileService", () => {
     await expect(readdir(rootDir)).resolves.toEqual([]);
   });
 
+  it("runs one sweep at a time, sharing a single follow-up among callers that arrive mid-sweep", async () => {
+    const { rootDir, service } = await createService();
+    const expired = await service.create(new File(["old"], "old.txt", { type: "text/plain" }));
+    // Settle the write path's own background sweep; the next one is a minute away.
+    await service.cleanupExpired();
+    await expire(rootDir, expired.fileId);
+    const first = service.cleanupExpired();
+    const second = service.cleanupExpired();
+    const third = service.cleanupExpired();
+
+    expect(second).toBe(third);
+    expect(second).not.toBe(first);
+    await Promise.all([first, second, third]);
+    await expect(readdir(rootDir)).resolves.toEqual([]);
+  });
+
+  it("recovers concurrent cleanup callers after a failed sweep and follow-up", async () => {
+    const { rootDir, service } = await createService();
+    await writeFile(rootDir, "not a directory");
+    const failed = await Promise.allSettled([service.cleanupExpired(), service.cleanupExpired()]);
+    expect(failed.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+
+    await unlink(rootDir);
+    const recovered = await Promise.allSettled([service.cleanupExpired(), service.cleanupExpired()]);
+    expect(recovered.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+  });
+
+  it("runs a queued follow-up after the active sweep fails", async () => {
+    const { rootDir, service } = await createService();
+    const failedOpen = Promise.withResolvers<void>();
+    const opened = Promise.withResolvers<void>();
+    const failure = new Error("Directory temporarily unavailable");
+    vi.mocked(opendir).mockImplementationOnce(async () => {
+      opened.resolve();
+      await failedOpen.promise;
+      throw failure;
+    });
+    const first = service.cleanupExpired();
+    const result = first.catch((error: unknown) => error);
+    const queued = service.cleanupExpired();
+    await opened.promise;
+    failedOpen.resolve();
+
+    expect(await result).toBe(failure);
+    await expect(queued).resolves.toBeUndefined();
+    await expect(readdir(rootDir)).resolves.toEqual([]);
+  });
+
+  it("reuses a sweep started by the first caller before its queued follow-up resumes", async () => {
+    const { service } = await createService();
+    const opened = Promise.withResolvers<void>();
+    const releaseOpen = Promise.withResolvers<void>();
+    const { opendir: openDirectory } = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    vi.mocked(opendir).mockImplementationOnce(async (path, options) => {
+      const directory = await openDirectory(path, options);
+      opened.resolve();
+      await releaseOpen.promise;
+      return directory;
+    });
+    const first = service.cleanupExpired();
+    const firstCallerAgain = first.then(() => service.cleanupExpired());
+    const queued = service.cleanupExpired();
+    await opened.promise;
+    releaseOpen.resolve();
+    await Promise.all([first, firstCallerAgain, queued]);
+
+    expect(opendir).toHaveBeenCalledTimes(2);
+  });
+
   it("sweeps expired files and their side-cars while keeping live uploads", async () => {
     const { rootDir, service } = await createService();
     const expired = await service.create(new File(["old"], "old.txt", { type: "text/plain" }));
@@ -238,6 +319,13 @@ describe("TransitFileService", () => {
       name: malformed.fileId,
       mimeType: "text/markdown",
     });
+    // A missing side-car is a legacy unscoped file; a malformed one has an unknown scope, so only the operator sees it.
+    await expect(service.read(missing.fileId, {})).resolves.toMatchObject({ sizeBytes: 11 });
+    await expect(service.read(malformed.fileId, {})).rejects.toMatchObject({ code: "file_not_found" });
+    // An empty side-car is malformed, not missing.
+    await writeFile(join(rootDir, `${malformed.fileId}.meta.json`), "");
+    await expect(service.read(malformed.fileId, {})).rejects.toMatchObject({ code: "file_not_found" });
+    await expect(service.read(malformed.fileId)).resolves.toMatchObject({ name: malformed.fileId });
   });
 
   it("deletes a stored file with its side-car and reports an unknown id as no deletion", async () => {

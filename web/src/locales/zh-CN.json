@@ -37,6 +37,7 @@
     "providers": "提供商",
     "marketplace": "Marketplace",
     "oauthApps": "OAuth Apps",
+    "oauthClients": "OAuth 客户端",
     "actions": "操作",
     "runs": "运行记录",
     "access": "API Key",
@@ -67,6 +68,9 @@
       },
       "oauthApps": {
         "title": "OAuth Apps"
+      },
+      "oauthClients": {
+        "title": "OAuth 客户端"
       },
       "actions": {
         "title": "操作"
@@ -413,13 +417,21 @@
       "callbackUrl": "Callback URL",
       "clientId": "Client ID",
       "clientSecret": "Client Secret",
-      "storedSecretHint": "已保存的 secret 不会显示；保存变更时需要重新输入。",
+      "storedSecretHint": "留空保留已保存的密钥，输入新值可替换。",
+      "clearSecret": "保存时清空已保存的 {{name}}",
       "saving": "正在保存 OAuth client...",
       "saved": "OAuth client 已保存。",
       "failed": "保存 OAuth client 失败。",
       "resetting": "正在重置 OAuth client...",
       "reset": "OAuth client 已重置。",
-      "resetFailed": "重置 OAuth client 失败。"
+      "resetFailed": "重置 OAuth client 失败。",
+      "useDefaultScopes": "使用默认权限",
+      "scopeLabel": "授权范围",
+      "emptyScopes": "仅申请连接所需的基本权限。",
+      "removeScope": "移除 {{scope}}",
+      "scopePlaceholder": "添加 scope",
+      "additionalScopes": "额外权限",
+      "advancedScopes": "高级设置"
     },
     "execution": {
       "executable": "可执行",
@@ -445,6 +457,75 @@
     "dialog": {
       "configureTitle": "配置 {{name}} OAuth App",
       "editTitle": "编辑 {{name}} OAuth App"
+    }
+  },
+  "oauthClients": {
+    "title": "OAuth 客户端",
+    "description": "管理通过 OAuth 2.1 连接 MCP 端点的客户端。",
+    "newClient": "新建客户端",
+    "emptyTitle": "暂无 OAuth 客户端",
+    "emptyDescription": "注册一个客户端，让 MCP 客户端通过 OAuth 连接。",
+    "clientName": "客户端名称",
+    "clientId": "客户端 ID",
+    "registration": "注册方式",
+    "authMethod": "令牌端点认证",
+    "redirectUris": "重定向 URI",
+    "redirectUrisHint": "每行一个 URI。使用 HTTPS，或仅限环回地址的 HTTP。",
+    "scopes": "作用域",
+    "created": "创建于",
+    "confidential": "机密",
+    "public": "公开",
+    "registrationType": {
+      "manual": "手动",
+      "dcr": "动态 (DCR)",
+      "cimd": "元数据 (CIMD)"
+    },
+    "authMethodValue": {
+      "none": "公开（无）",
+      "client_secret_basic": "Basic",
+      "client_secret_post": "请求体"
+    },
+    "edit": "编辑",
+    "rotateSecret": "轮换密钥",
+    "delete": "删除",
+    "save": "保存",
+    "create": "创建客户端",
+    "createDialog": {
+      "title": "新建 OAuth 客户端",
+      "description": "注册用于 OAuth 2.1 授权的客户端。"
+    },
+    "editDialog": {
+      "title": "编辑 {{name}}",
+      "description": "更新客户端名称、重定向 URI 和作用域。"
+    },
+    "deleteDialog": {
+      "title": "删除 {{name}}",
+      "description": "将吊销该客户端的所有令牌，且无法撤销。",
+      "confirm": "删除客户端"
+    },
+    "secret": {
+      "title": "{{name}} 的客户端密钥",
+      "description": "请立即复制此密钥。",
+      "warning": "此密钥仅显示一次，之后无法再获取。",
+      "copy": "复制",
+      "copied": "已复制",
+      "done": "完成"
+    },
+    "toasts": {
+      "created": "客户端已创建。",
+      "updated": "客户端已更新。",
+      "rotated": "密钥已轮换。",
+      "deleted": "客户端已删除。",
+      "saveFailed": "无法保存客户端。",
+      "rotateFailed": "无法轮换密钥。",
+      "deleteFailed": "无法删除客户端。"
+    },
+    "errors": {
+      "nameRequired": "客户端名称为必填项。",
+      "redirectUriRequired": "至少需要一个重定向 URI。",
+      "redirectUriInvalid": "重定向 URI 必须是绝对 HTTPS 地址，或环回地址的 HTTP。",
+      "scopeInvalid": "选择了不支持的作用域。",
+      "loadFailed": "无法加载 OAuth 客户端。"
     }
   },
   "actions": {
@@ -724,7 +805,12 @@
       "urlError": "请输入完整的 HTTP 或 HTTPS 地址，不包含账号密码、查询参数或片段。",
       "authLabel": "运行时认证",
       "tokenAuth": "使用 Runtime Token",
+      "oauthAuth": "OAuth 2.1",
       "noAuth": "尚未开启鉴权",
+      "oauthHelp": "MCP 客户端会自动发现 OAuth 2.1 授权服务器。如果客户端需要，可以使用动态客户端注册。",
+      "oauthPkceNote": "PKCE S256 为必选项，并且在 authorize 和 token 请求中必须发送 resource 参数（即 MCP 资源 URI）。",
+      "oauthDiscovery": "OAuth 2.1 发现端点",
+      "oauthCliSdkNote": "OAuth 2.1 适用于 MCP 客户端。下方 CLI 和 SDK 示例使用 Runtime Token 鉴权，仅支持 OAuth 的网关会拒绝这类令牌：请将网关设为 mixed（混合）模式，或为这些示例提供 OAuth 访问令牌。",
       "tokenHelp": "创建 Token 后，替换代码中的 <RUNTIME_TOKEN>。此页面不会存储 Token。",
       "createToken": "创建 Runtime Token",
       "tokenDifferenceTitle": "这里应该使用哪一种 Key？",
@@ -840,5 +926,39 @@
       "auth_error": "项目密钥无效"
     },
     "retry": "重新检查"
+  },
+  "customMcp": {
+    "service": "服务标识",
+    "serviceHelp": "使用小写字母、数字、下划线或连字符，创建后不可修改。",
+    "add": "添加 MCP 服务",
+    "description": "连接远程 MCP 服务，自动发现可用工具。",
+    "name": "名称",
+    "endpoint": "MCP 地址",
+    "transport": "传输方式",
+    "auth": "认证方式",
+    "noAuth": "无需认证",
+    "headers": "API Key / 请求头",
+    "headerHelp": "在这里定义认证请求头，创建连接时再填写对应的值。",
+    "headerName": "请求头名称",
+    "prefix": "前缀（可选）",
+    "removeHeader": "移除请求头",
+    "addHeader": "添加请求头",
+    "oauthHelp": "留空 Client ID 可自动注册。添加服务后再授权账号。",
+    "manualOAuth": "手动填写 OAuth 端点",
+    "issuer": "授权服务器地址",
+    "authorizationUrl": "授权端点",
+    "tokenUrl": "令牌端点",
+    "scopes": "权限范围（空格分隔）",
+    "working": "连接中…",
+    "settings": "MCP 服务",
+    "save": "保存",
+    "syncConnection": "用于发现工具的连接",
+    "synced": "{{count}} 个工具，上次同步于 {{time}}",
+    "notSynced": "连接账号后即可发现工具。",
+    "syncFailed": "工具发现失败，请检查连接和服务地址后重试。",
+    "sync": "同步工具",
+    "disable": "停用",
+    "enable": "启用",
+    "delete": "删除服务"
   }
 }

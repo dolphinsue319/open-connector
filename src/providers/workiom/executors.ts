@@ -1,6 +1,7 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
 
-import { defineApiKeyProviderExecutors, defineProviderProxy } from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   validateWorkiomCredential,
   workiomActionHandlers,
@@ -17,9 +18,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: `${workiomApiBaseUrl}${workiomApiPathPrefix}`,
   auth: { type: "api_key_header", name: "X-Api-Key" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {

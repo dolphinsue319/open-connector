@@ -6,7 +6,7 @@ import type {
   ProviderProxyExecutor,
   TransitFileWriter,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { extname } from "node:path";
 import {
@@ -18,14 +18,10 @@ import {
   requiredString,
 } from "../../core/cast.ts";
 import { readBoundedResponseBytes } from "../../core/request.ts";
-import {
-  defineProviderExecutors,
-  defineProviderProxy,
-  providerInputError,
-  providerUserAgent,
-  ProviderRequestError,
-  requireApiKeyCredential,
-} from "../provider-runtime.ts";
+import { requireApiKeyCredential } from "../provider-credentials.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { providerInputError, providerUserAgent, ProviderRequestError } from "../provider-runtime.ts";
 
 const service = "kraken_io";
 const krakenApiBaseUrl = "https://api.kraken.io";
@@ -106,7 +102,6 @@ async function validateKrakenIoCredential(
       accountId: "kraken_io",
       displayName: status.planName || "Kraken.io API Key",
     },
-    grantedScopes: [],
     metadata: compactObject({
       apiBaseUrl: krakenApiBaseUrl,
       validationEndpoint: "/user_status",
@@ -370,7 +365,7 @@ function extractKrakenMessage(payload: unknown): string | undefined {
 async function downloadKrakenFile(
   krakedUrl: string,
   fileName: string,
-  context: Pick<KrakenIoActionContext, "fetcher" | "signal" | "transitFiles">,
+  context: KrakenIoActionContext,
 ): Promise<{ bytes: Uint8Array; contentType: string }> {
   if (!context.transitFiles) {
     throw new ProviderRequestError(400, "Transit file storage is not enabled.");
@@ -469,14 +464,14 @@ function buildKrakenAuth(apiKey: string, apiSecret: string): { api_key: string; 
 function krakenJsonHeaders(): Record<string, string> {
   return {
     "content-type": "application/json",
-    accept: "application/json",
+    "accept": "application/json",
     "user-agent": providerUserAgent,
   };
 }
 
 function krakenMultipartHeaders(): Record<string, string> {
   return {
-    accept: "application/json",
+    "accept": "application/json",
     "user-agent": providerUserAgent,
   };
 }

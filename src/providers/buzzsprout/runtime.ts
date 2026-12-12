@@ -1,4 +1,4 @@
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -113,12 +113,11 @@ export async function validateBuzzsproutCredential(
   apiKey: string,
   fetcher: typeof fetch,
   signal?: AbortSignal,
-): Promise<{ profile: { displayName: string }; grantedScopes: string[]; metadata: Record<string, unknown> }> {
+): Promise<{ profile: { displayName: string }; metadata: Record<string, unknown> }> {
   const context = { apiKey, fetcher, signal };
   const podcasts = objects(await request("/podcasts", context), "Buzzsprout podcasts");
   return {
     profile: { displayName: optionalString(optionalRecord(podcasts[0])?.title) ?? "Buzzsprout API Token" },
-    grantedScopes: [],
     metadata: { apiBaseUrl: buzzsproutApiBaseUrl, validationEndpoint: "/podcasts", podcastCount: podcasts.length },
   };
 }
@@ -168,8 +167,8 @@ async function request(
   const response = await context.fetcher(url, {
     method,
     headers: {
-      accept: "application/json",
-      authorization: `Token token=${context.apiKey}`,
+      "accept": "application/json",
+      "authorization": `Token token=${context.apiKey}`,
       "content-type": "application/json; charset=utf-8",
       "user-agent": providerUserAgent,
     },

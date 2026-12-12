@@ -160,6 +160,22 @@ curl https://open-connector.example.workers.dev/health
 The health endpoint should return `{"ok":true}`. Replace the example URL with the deployed Worker
 URL or your custom domain.
 
+## ChatGPT-compatible MCP OAuth
+
+To enable OAuth for clients that cannot supply an Authorization header, create a dedicated Workers KV namespace and bind it as `OAUTH_KV`:
+
+```bash
+npx wrangler kv namespace create open-connector-oauth --binding OAUTH_KV
+```
+
+Add the returned namespace ID to `kv_namespaces` in `wrangler.local.jsonc`. Keep your existing administrator token and encryption key, and set `OOMOL_CONNECT_ORIGIN` to the gateway's canonical public origin. The example configuration includes the required `global_fetch_strictly_public` flag and routes `/.well-known/*` to the Worker before static assets. OAuth stays disabled without the `OAUTH_KV` binding.
+
+Use the public `/mcp` URL with OAuth authentication in ChatGPT. Discovery, CIMD, dynamic client registration, S256 PKCE, rotating refresh tokens, and token revocation are provided by `@cloudflare/workers-oauth-provider`. The authorization page requires explicit consent and the administrator token. It grants Action execution through connected accounts, including write Actions, subject to deployment policies; it grants neither administrator access nor raw proxy or trigger access. The administrator token is never issued to the client.
+
+Each approval creates a separate `MCP OAuth • <client name>` API Key. Delete that key in the console to immediately revoke access and refresh. OAuth access tokens expire after one hour and grants after 30 days; expired or superseded grants may leave inactive keys in the console, which can be deleted. Existing runtime tokens continue to work. With OAuth enabled, runtime endpoints remain authenticated even before the first key is created or after the last key is deleted.
+
+Run `python3 scripts/test-mcp-oauth.py` against a running Worker to verify discovery, browser-bound consent, PKCE, audience validation, replay rejection, refresh, revocation, permission isolation, and legacy token compatibility. Set `MCP_TEST_ORIGIN` and provide `MCP_TEST_ADMIN_TOKEN` or `MCP_TEST_ADMIN_TOKEN_FILE`; for localhost only, the default test token is `test-admin-token`. The suite creates temporary test API Keys and revokes them on exit. It never follows the client callback or accesses a ChatGPT account. Browser tests should also verify a real form submission and callback: request-origin and Content Security Policy behavior cannot be proven by an HTTP client alone.
+
 ## Runtime Behavior
 
 The Cloudflare runtime serves catalog metadata, `/api` and `/v1` metadata endpoints, connections,
@@ -170,6 +186,23 @@ Configure an R2 lifecycle rule for the transit bucket if you want unread expired
 cleaned up automatically. Workers KV applies the configured TTL when each file is written and
 deletes it automatically. KV clamps `OOMOL_CONNECT_TRANSIT_FILE_TTL_SECONDS` to a minimum of 60
 seconds and `OOMOL_CONNECT_TRANSIT_FILE_MAX_BYTES` to a maximum of 25 MiB.
+
+## Custom providers
+
+The Worker can register the same `customProviders` entries as the
+[headless runtime](headless.md#custom-providers). The npm package has no Workers entry, so this needs a checkout of this
+repository: write your own entry file next to `src/` and import `createCloudflareWorker` from it.
+
+```ts
+import { customCrm } from "./providers/custom-crm.ts";
+import { createCloudflareWorker } from "./src/server/cloudflare.ts";
+
+export default createCloudflareWorker({ customProviders: [customCrm] });
+```
+
+Point `main` in `wrangler.local.jsonc` at that file. `createCloudflareWorker()` with no options is the stock Worker.
+Provider modules on Workers must not import Node built-ins. `createCloudflareWorker` throws when a definition is
+invalid or its `service` id is bundled, including the Node-only providers, or repeated.
 
 ## Response Compression
 
@@ -196,5 +229,9 @@ Cloudflare uses the same environment variable names for origin, auth tokens, act
 file limits, and credential encryption. `PORT`, `HOST`, `OOMOL_CONNECT_DATA_DIR`,
 `OOMOL_CONNECT_CATALOG_LAZY_SCHEMAS`, and `OOMOL_CONNECT_CATALOG_SCHEMA_CACHE_FILES` are local
 Node-only settings on Workers.
+
+Connections that supply their own CA certificate, such as a [Kubernetes](configuration.md#kubernetes)
+cluster with a private certificate authority, need a Node runtime: Workers cannot supply a custom
+trust store, so those requests fail with a clear error.
 
 See [configuration.md](configuration.md) for all runtime environment variables.

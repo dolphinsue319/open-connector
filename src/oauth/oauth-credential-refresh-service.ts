@@ -1,18 +1,20 @@
 import type { OAuth2AuthDefinition, ResolvedCredential } from "../core/types.ts";
 import type { IProviderLoader } from "../providers/provider-loader.ts";
 import type { OAuthClientConfigService } from "./oauth-client-config-service.ts";
-import type { OAuthTokenResult } from "./oauth-token.ts";
+import type { OAuthTokenErrorFactory, OAuthTokenResult } from "./oauth-token.ts";
 
-import { ConnectionError } from "../connection-service.ts";
-import { optionalRecord, stringRecord } from "../core/cast.ts";
+import { ConnectionError } from "../connection-error.ts";
+import { optionalRecord, optionalString, stringRecord } from "../core/cast.ts";
+import { isOAuthCredentialExpired } from "../credential-resolver.ts";
 import { providerFetch } from "../providers/provider-runtime.ts";
 import { readOAuthClientConfigMetadata } from "./oauth-client-config-service.ts";
+import { readOAuthScopes } from "./oauth-scopes.ts";
 import { expiresAtFromLifetime, requestRefreshToken, requestTokenRevocation } from "./oauth-token.ts";
 
 type OAuthCredential = Extract<ResolvedCredential, { authType: "oauth2" }>;
 
 /**
- * What a disconnect did about the grant at the provider: `done` when the
+ * What a disconnect did about token revocation at the provider: `done` when the
  * provider's revocation endpoint accepted the token, `failed` when it did not
  * (or could not be reached) — the credential is deleted locally either way —
  * `unsupported` when the provider declares no revocation endpoint or the
@@ -24,8 +26,8 @@ export type OAuthRevocationOutcome = "done" | "failed" | "unsupported" | "skippe
 export interface IOAuthCredentialRefresher {
   refresh(service: string, credential: OAuthCredential): Promise<OAuthCredential>;
   /**
-   * Revoke the credential at the provider's `revocationUrl`: `done` or
-   * `unsupported` (none declared); a refusal or an unreachable endpoint throws.
+   * Revoke the credential through the provider's revocation protocol: `done` or
+   * `unsupported`; a refusal or an unreachable endpoint throws.
    */
   revoke?(service: string, credential: OAuthCredential): Promise<"done" | "unsupported">;
 }
@@ -54,8 +56,12 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
     }
 
     const refreshToken = credential.refreshToken ?? "";
-    const createError = (message: string): ConnectionError =>
-      new ConnectionError("oauth_token_refresh_failed", message);
+    const createError: OAuthTokenErrorFactory = (message, failure) =>
+      failure &&
+      (failure.errorCode === "invalid_grant" || (service === "github" && failure.errorCode === "bad_refresh_token")) &&
+      [200, 400, 401].includes(failure.status)
+        ? new ConnectionError("oauth_reauth_required", `OAuth authorization is no longer valid. Reconnect ${service}.`)
+        : new ConnectionError("oauth_token_refresh_failed", message);
     const providerOAuth = await this.providerLoader?.loadProviderOAuthRuntime?.(service);
     let refreshed: OAuthTokenResult;
     if (providerOAuth?.refreshAccessToken) {
@@ -73,7 +79,7 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
         clientSecret: config.clientSecret,
         responseEnvelope: auth.tokenResponseEnvelope,
         refreshToken,
-        extraFields: readOAuthRefreshParameters(credential.providerSecret),
+        extraFields: readOAuthRefreshParameters(credential.providerSecret, auth.resource),
         tokenRequestFields: auth.tokenRequestFields,
         tokenEndpointAuthMethod: auth.tokenEndpointAuthMethod,
         tokenRequestFormat: auth.tokenRequestFormat,
@@ -81,8 +87,22 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
         createError,
       });
     }
+    // A provider runtime may report an absolute expiry without a lifetime, or a
+    // lifetime without an expiry. Keep a usable lifetime from this response and
+    // fall back to the stored one, so dropping it cannot leave a later refresh
+    // that omits `expires_in` without any expiry to derive. `expiresAtFromLifetime`
+    // is the shared usability rule: non-positive and absurd lifetimes are unusable.
     const expiresIn =
-      refreshed.expiresAt === undefined ? credential.metadata.expires_in : refreshed.metadata.expires_in;
+      expiresAtFromLifetime(refreshed.metadata.expires_in) === undefined
+        ? credential.metadata.expires_in
+        : refreshed.metadata.expires_in;
+
+    const metadata = { ...credential.metadata, ...refreshed.metadata };
+    if (service === "notion") {
+      const duplicatedTemplateId = optionalString(credential.metadata.duplicated_template_id);
+      // Template duplication belongs to the original consent, not token rotation.
+      if (duplicatedTemplateId) metadata.duplicated_template_id = duplicatedTemplateId;
+    }
 
     return {
       ...refreshed,
@@ -96,10 +116,12 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
       // the stored token would look expired immediately and refresh on every call.
       expiresAt: refreshed.expiresAt ?? expiresAtFromLifetime(expiresIn),
       providerSecret: refreshed.providerSecret ?? credential.providerSecret,
-      profile: credential.profile,
+      profile: {
+        ...credential.profile,
+        grantedScopes: readOAuthScopes(refreshed.metadata.scope) ?? credential.profile.grantedScopes,
+      },
       metadata: {
-        ...credential.metadata,
-        ...refreshed.metadata,
+        ...metadata,
         // Refresh rotates tokens within the existing authorization, including legacy absence.
         oauthAuthorizationId: credential.metadata.oauthAuthorizationId,
         expires_in: expiresIn,
@@ -120,17 +142,34 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
     } catch {
       return "unsupported";
     }
-    if (!auth.revocationUrl) {
-      return "unsupported";
-    }
     const token = credential.refreshToken || credential.accessToken;
     if (!token) {
       return "unsupported";
     }
     const createError = (message: string): ConnectionError =>
       new ConnectionError("oauth_token_revocation_failed", message);
+    const providerOAuth = await this.providerLoader?.loadProviderOAuthRuntime?.(service);
+    if (!providerOAuth?.revokeAccessToken && !auth.revocationUrl) return "unsupported";
     const config =
       readOAuthClientConfigMetadata(service, credential.metadata) ?? (await this.clientConfigs.getConfig(service));
+    if (providerOAuth?.revokeAccessToken) {
+      if (!config) throw createError(`Configure an OAuth client for ${service} before revoking its token.`);
+      // A failed renewal must not prevent revocation of the tokens we already hold.
+      const current =
+        credential.refreshToken && isOAuthCredentialExpired(credential, 0)
+          ? await this.refresh(service, credential).catch(() => credential)
+          : credential;
+      await providerOAuth.revokeAccessToken({
+        accessToken: current.accessToken,
+        refreshToken: current.refreshToken,
+        providerMetadata: current.metadata,
+        clientConfig: config,
+        fetcher: providerFetch,
+        createError,
+      });
+      return "done";
+    }
+    if (!auth.revocationUrl) return "unsupported";
     let revocationUrl: string;
     if (config) {
       revocationUrl = this.clientConfigs.resolveEndpointUrl(service, auth.revocationUrl, config);
@@ -157,9 +196,10 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
 
 function readOAuthRefreshParameters(
   providerSecret: Record<string, unknown> | undefined,
+  resource?: string,
 ): Record<string, string> | undefined {
   const value = optionalRecord(providerSecret?.oauthRefreshParameters);
-  if (!value) return undefined;
-  const fields = stringRecord(value);
+  const fields = value ? stringRecord(value) : {};
+  if (resource) fields.resource = resource;
   return Object.keys(fields).length > 0 ? fields : undefined;
 }

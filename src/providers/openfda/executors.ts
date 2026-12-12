@@ -5,7 +5,9 @@ import type {
   ProviderProxyExecutor,
 } from "../../core/types.ts";
 
-import { defineProviderExecutors, defineProviderProxy, ProviderRequestError } from "../provider-runtime.ts";
+import { defineProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { ProviderRequestError } from "../provider-runtime.ts";
 import { executeOpenfdaAction, openfdaApiBaseUrl, validateOpenfdaCredential } from "./runtime.ts";
 
 const service = "openfda";
@@ -45,9 +47,7 @@ export const proxy: ProviderProxyExecutor = defineProviderProxy({
   baseUrl: openfdaApiBaseUrl,
   auth: { type: "optional_api_key_query", name: "api_key" },
   skipDnsValidation: true,
-  customizeRequest({ headers }) {
-    if (!headers.has("accept")) headers.set("accept", "application/json");
-  },
+  defaultHeaders: { accept: "application/json" },
 });
 
 export const credentialValidators: CredentialValidators = {

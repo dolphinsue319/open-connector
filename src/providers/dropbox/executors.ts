@@ -4,31 +4,37 @@ import type {
   ProviderProxyExecutor,
   TransitFileWriter,
 } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { OAuthProviderContext } from "../provider-runtime.ts";
+import type { ProviderOAuthRuntime } from "../../oauth/oauth-token.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
+import type { OAuthProviderContext } from "../provider-executors.ts";
 
 import { Buffer } from "node:buffer";
 import {
   compactObject,
+  objectArray,
   optionalBoolean,
   optionalNumber,
   optionalRecord as asOptionalObject,
   optionalString as asOptionalString,
   requiredRecord,
 } from "../../core/cast.ts";
-import { readBoundedResponseBytes } from "../../core/request.ts";
+import { storeResponseInTransit } from "../../core/request.ts";
+import { requireOAuthCredential } from "../provider-credentials.ts";
+import { defineOAuthProviderExecutors } from "../provider-executors.ts";
 import {
-  createProviderFetch,
   createProviderProxyUrl,
-  defineOAuthProviderExecutors,
   normalizeProviderProxyEndpoint,
   normalizeProviderProxyHeaders,
-  ProviderRequestError,
-  providerUserAgent,
   readProviderProxyResponse,
-  requireOAuthCredential,
   toProviderProxyError,
+} from "../provider-proxy.ts";
+import {
+  createProviderFetch,
+  ProviderRequestError,
+  providerResponseError,
+  providerUserAgent,
 } from "../provider-runtime.ts";
+import { revokeAccessToken } from "./revocation.ts";
 
 const dropboxApiBaseUrl = "https://api.dropboxapi.com/2";
 const dropboxContentBaseUrl = "https://content.dropboxapi.com/2";
@@ -68,6 +74,18 @@ export const dropboxActionHandlers: ProviderActionHandlers<"dropbox", ActionHand
   },
   list_folder_continue(input, { accessToken, fetcher }) {
     return listFolderContinue(input, accessToken, fetcher);
+  },
+  list_file_members(input, { accessToken, fetcher }) {
+    return listFileMembers(input, accessToken, fetcher);
+  },
+  list_file_members_continue(input, { accessToken, fetcher }) {
+    return listFileMembersContinue(input, accessToken, fetcher);
+  },
+  list_folder_members(input, { accessToken, fetcher }) {
+    return listFolderMembers(input, accessToken, fetcher);
+  },
+  list_folder_members_continue(input, { accessToken, fetcher }) {
+    return listFolderMembersContinue(input, accessToken, fetcher);
   },
   get_metadata(input, { accessToken, fetcher }) {
     return getMetadata(input, accessToken, fetcher);
@@ -250,6 +268,60 @@ function normalizeListFolderResult(payload: Record<string, unknown>) {
     entries: readObjectArray(payload.entries).map(mapDropboxMetadata),
     cursor: requireString(payload.cursor, "dropbox cursor"),
     hasMore: optionalBoolean(payload.has_more) ?? false,
+  };
+}
+
+async function listFileMembers(input: Record<string, unknown>, accessToken: string, fetcher: typeof fetch) {
+  const payload = await dropboxRpcRequest("sharing/list_file_members", {
+    accessToken,
+    fetcher,
+    body: compactObject({
+      file: requireString(input.file, "dropbox file"),
+      include_inherited: optionalBoolean(input.includeInherited),
+      limit: optionalNumber(input.limit),
+    }),
+  });
+  return normalizeMembers(payload);
+}
+
+async function listFileMembersContinue(input: Record<string, unknown>, accessToken: string, fetcher: typeof fetch) {
+  const payload = await dropboxRpcRequest("sharing/list_file_members/continue", {
+    accessToken,
+    fetcher,
+    body: { cursor: requireString(input.cursor, "dropbox file members cursor") },
+  });
+  return normalizeMembers(payload);
+}
+
+async function listFolderMembers(input: Record<string, unknown>, accessToken: string, fetcher: typeof fetch) {
+  const payload = await dropboxRpcRequest("sharing/list_folder_members", {
+    accessToken,
+    fetcher,
+    body: compactObject({
+      shared_folder_id: requireString(input.sharedFolderId, "dropbox shared folder ID"),
+      path: optionalString(input.path),
+      limit: optionalNumber(input.limit),
+    }),
+  });
+  return normalizeMembers(payload);
+}
+
+async function listFolderMembersContinue(input: Record<string, unknown>, accessToken: string, fetcher: typeof fetch) {
+  const payload = await dropboxRpcRequest("sharing/list_folder_members/continue", {
+    accessToken,
+    fetcher,
+    body: { cursor: requireString(input.cursor, "dropbox folder members cursor") },
+  });
+  return normalizeMembers(payload);
+}
+
+function normalizeMembers(payload: Record<string, unknown>) {
+  // Missing member arrays must not turn a malformed ACL response into a complete empty ACL.
+  return {
+    users: objectArray(payload.users, "dropbox users", providerResponseError),
+    groups: objectArray(payload.groups, "dropbox groups", providerResponseError),
+    invitees: objectArray(payload.invitees, "dropbox invitees", providerResponseError),
+    cursor: payload.cursor == null ? null : requireString(payload.cursor, "dropbox members cursor"),
   };
 }
 
@@ -653,12 +725,12 @@ async function storeDropboxDownload(
   }
 
   const mimeType = optionalString(response.headers.get("content-type")) ?? "application/octet-stream";
-  const bytes = await readBoundedResponseBytes(response, {
-    maxBytes: transitFiles.maxBytes,
+  const file = await storeResponseInTransit(response, transitFiles, {
+    name: transitName,
+    mimeType,
     fieldName: "Dropbox download",
     createError: (message) => new ProviderRequestError(413, message),
   });
-  const file = await transitFiles.create(new File([Uint8Array.from(bytes)], transitName, { type: mimeType }));
 
   return {
     fileId,
@@ -841,6 +913,7 @@ function mapDropboxMetadata(value: unknown) {
     url: optionalString(record.url) ?? null,
     expiresAt: optionalString(record.expires) ?? null,
     sharingInfo: asOptionalObject(record.sharing_info) ?? null,
+    hasExplicitSharedMembers: optionalBoolean(record.has_explicit_shared_members) ?? null,
     linkPermissions: asOptionalObject(record.link_permissions) ?? null,
   };
 }
@@ -931,7 +1004,7 @@ function normalizeWriteMode(mode: string, updateRev: string | undefined) {
   if (mode === "update") {
     return {
       ".tag": "update",
-      update: updateRev,
+      "update": updateRev,
     };
   }
   return "add";
@@ -966,3 +1039,5 @@ function decodeBase64Content(value: string) {
     throw new ProviderRequestError(400, "contentBase64 must be valid base64");
   }
 }
+
+export const oauth: ProviderOAuthRuntime = { revokeAccessToken };

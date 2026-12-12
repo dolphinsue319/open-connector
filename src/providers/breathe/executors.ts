@@ -1,12 +1,11 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
-import type { ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-runtime.ts";
+import type { ProviderActionHandlers, ApiKeyProviderContext, ProviderRuntimeHandler } from "../provider-executors.ts";
 
 import { compactObject, optionalBoolean, optionalInteger, optionalRecord, optionalString } from "../../core/cast.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createProviderTimeout,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   isAbortLikeError,
   providerUserAgent,
   ProviderRequestError,
@@ -129,7 +128,6 @@ export const credentialValidators: CredentialValidators = {
           optionalString(account.uuid) ??
           "Breathe Account",
       },
-      grantedScopes: [],
       metadata: compactObject({
         accountId: formatMetadataValue(account.id),
         accountDomain: optionalString(account.domain),
@@ -142,7 +140,7 @@ export const credentialValidators: CredentialValidators = {
 
 async function requestBreatheJson(input: {
   path: string;
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">;
+  context: ApiKeyProviderContext;
   params: Record<string, string | undefined>;
   phase: BreathePhase;
 }): Promise<Record<string, unknown>> {
@@ -154,7 +152,7 @@ async function requestBreatheJson(input: {
     response = await input.context.fetcher(buildBreatheUrl(input.path, input.params), {
       method: "GET",
       headers: {
-        accept: "application/json",
+        "accept": "application/json",
         "user-agent": providerUserAgent,
         "X-API-KEY": input.context.apiKey,
       },

@@ -1,5 +1,5 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   optionalIntegerLike,
@@ -10,10 +10,10 @@ import {
   requiredString,
 } from "../../core/cast.ts";
 import { compactJson, encodePathSegment, jsonObject } from "../../core/request.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
 import {
   createProviderTimeout,
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
   isAbortLikeError,
   providerInputError,
   providerResponseError,
@@ -117,7 +117,6 @@ export const credentialValidators: CredentialValidators = {
         accountId: email,
         displayName: teamName ?? name ?? email,
       },
-      grantedScopes: [],
       metadata: jsonObject({
         validationEndpoint: "/account",
         account_uuid: uuid,
@@ -264,9 +263,9 @@ async function digitalOceanFetch(input: {
   const timeout = createProviderTimeout(input.signal);
   try {
     const headers = jsonObject({
-      accept: "application/json",
+      "accept": "application/json",
       "content-type": input.body === undefined ? undefined : "application/json",
-      authorization: `Bearer ${input.apiKey}`,
+      "authorization": `Bearer ${input.apiKey}`,
       "user-agent": providerUserAgent,
     }) as Record<string, string>;
     return await input.fetcher(url, {

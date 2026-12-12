@@ -1,15 +1,10 @@
 import type { CredentialValidators, ProviderExecutors, ProviderProxyExecutor } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, looseArray, optionalRecord, optionalString } from "../../core/cast.ts";
-import {
-  defineApiKeyProviderExecutors,
-  defineProviderProxy,
-  isAbortLikeError,
-  ProviderRequestError,
-  providerUserAgent,
-  runProviderRequest,
-} from "../provider-runtime.ts";
+import { defineApiKeyProviderExecutors } from "../provider-executors.ts";
+import { defineProviderProxy } from "../provider-proxy.ts";
+import { isAbortLikeError, ProviderRequestError, providerUserAgent, runProviderRequest } from "../provider-runtime.ts";
 
 const service = "cheaperinference";
 const cheaperinferenceApiBaseUrl = "https://api.cheaperinference.com/v1";
@@ -19,7 +14,6 @@ const requestLabel = "Cheaper Inference";
 const inferenceRequestTimeoutMs = 300_000;
 
 type ActionHandler = (input: Record<string, unknown>, context: ApiKeyProviderContext) => Promise<unknown>;
-type CheaperinferenceRequestContext = Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">;
 
 interface CheaperinferenceInferenceInput {
   path: string;
@@ -63,7 +57,6 @@ export const credentialValidators: CredentialValidators = {
       profile: {
         displayName: "Cheaper Inference API Key",
       },
-      grantedScopes: [],
       metadata: {
         validationEndpoint: "/models",
         availableModels: looseArray(payload?.data)
@@ -74,10 +67,7 @@ export const credentialValidators: CredentialValidators = {
   },
 };
 
-function listCheaperinferenceModels(
-  context: CheaperinferenceRequestContext,
-  mode: "validate" | "execute",
-): Promise<unknown> {
+function listCheaperinferenceModels(context: ApiKeyProviderContext, mode: "validate" | "execute"): Promise<unknown> {
   return runProviderRequest({ signal: context.signal, label: requestLabel }, async (signal) => {
     const response = await context.fetcher(`${cheaperinferenceApiBaseUrl}/models`, {
       method: "GET",
@@ -90,7 +80,7 @@ function listCheaperinferenceModels(
 
 function cheaperinferenceInferenceRequest(
   input: CheaperinferenceInferenceInput,
-  context: CheaperinferenceRequestContext,
+  context: ApiKeyProviderContext,
 ): Promise<unknown> {
   return runProviderRequest(
     { signal: context.signal, label: requestLabel, timeoutMs: inferenceRequestTimeoutMs },
@@ -112,7 +102,7 @@ function buildCheaperinferenceHeaders(
   anthropicVersion?: string,
 ): Headers {
   const headers = new Headers({
-    authorization: `Bearer ${apiKey}`,
+    "authorization": `Bearer ${apiKey}`,
     "user-agent": providerUserAgent,
   });
 

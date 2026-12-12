@@ -41,6 +41,7 @@ import { toast } from "sonner";
 import { defaultMarketplaceDiscoveryUrl, isDefaultMarketplace } from "../../src/marketplace/default-marketplace";
 import { apiDelete, apiPost, apiPut } from "./api";
 import { CredentialInput } from "./credential-input";
+import { AddCustomMcp, CustomMcpSettings } from "./custom-mcp";
 import { DefaultMarketplaceCatalog } from "./default-marketplace-catalog";
 import { loadDefaultMarketplaceCatalog } from "./default-marketplace-discovery";
 import { MarketplacePage } from "./marketplace-page";
@@ -59,8 +60,9 @@ import {
   OAuthAppDialog,
   splitClientConfigFieldValues,
 } from "./oauth-app-form";
-import { useOAuthAuthorizationOptions } from "./oauth-authorization-options";
 import { usesSaasOAuth, watchOAuthRequest } from "./oauth-connection-request";
+import { OAuthScopeEditor, useOAuthScopeSelection } from "./oauth-scope-editor";
+import { normalizeOAuthScopes } from "./oauth-scopes";
 import { OneKeyProviderOption } from "./onekey-provider-option";
 import { isOneKeyPromotionHidden, setOneKeyPromotionHidden } from "./onekey-visibility";
 import {
@@ -124,7 +126,7 @@ interface ProviderScenarioGridProps {
 
 interface ProviderCatalogProps {
   counts: Array<{ id: ProviderStatusFilter; labelKey: string; count: number }>;
-  categoryOptions: Array<{ category: string; count: number }>;
+  categoryOptions: Array<{ category: string; displayName: string; count: number }>;
   categoryFilter: string;
   filtersActive: boolean;
   hasMoreProviders: boolean;
@@ -220,14 +222,14 @@ const providerCardStyle = {
   containIntrinsicSize: "64px",
 } satisfies CSSProperties;
 const scenarioIconById: Record<ProviderDiscoveryScenario, ComponentType<{ className?: string }>> = {
-  ai: Bot,
+  "ai": Bot,
   "cross-border-ecommerce": ShoppingBag,
-  investment: TrendingUp,
-  communication: MessagesSquare,
-  productivity: SquareKanban,
-  marketing: Megaphone,
+  "investment": TrendingUp,
+  "communication": MessagesSquare,
+  "productivity": SquareKanban,
+  "marketing": Megaphone,
   "data-storage": Database,
-  developer: Cloud,
+  "developer": Cloud,
 };
 
 export function ProvidersPage(props: ProvidersPageProps): ReactNode {
@@ -396,8 +398,15 @@ function ProviderBrowser(props: ProviderBrowserProps): ReactNode {
         ...(categoryFilter !== "all" && !categoryCounts.has(categoryFilter) ? [[categoryFilter, 0] as const] : []),
       ]
         .sort((left, right) => left[0].localeCompare(right[0]))
-        .map(([category, count]) => ({ category, count })),
-    [categoryCounts, categoryFilter],
+        .map(([category, count]) => ({
+          category,
+          count,
+          displayName:
+            props.data.providers.find((provider) => provider.categoryDisplayNames?.[category])?.categoryDisplayNames?.[
+              category
+            ] ?? category,
+        })),
+    [categoryCounts, categoryFilter, props.data.providers],
   );
   const scenarioCounts = useMemo(() => providerScenarioCounts(sortedProviders), [sortedProviders]);
 
@@ -447,14 +456,17 @@ function ProviderBrowser(props: ProviderBrowserProps): ReactNode {
       onValueChange={(value) => selectView(value as ProviderBrowserView)}
       className="provider-browser-tabs"
     >
-      <TabsList variant="line" className="provider-browser-tabs-list" aria-label={t("providers.viewLabel")}>
-        <TabsTrigger value="discover" className="flex-none px-4">
-          {t("providers.views.discover")} <span className="provider-view-count">{sortedProviders.length}</span>
-        </TabsTrigger>
-        <TabsTrigger value="manage" className="flex-none px-4">
-          {t("providers.views.manage")} <span className="provider-view-count">{managedProviders.length}</span>
-        </TabsTrigger>
-      </TabsList>
+      <div className="provider-browser-toolbar">
+        <TabsList variant="line" className="provider-browser-tabs-list" aria-label={t("providers.viewLabel")}>
+          <TabsTrigger value="discover" className="flex-none px-4">
+            {t("providers.views.discover")} <span className="provider-view-count">{sortedProviders.length}</span>
+          </TabsTrigger>
+          <TabsTrigger value="manage" className="flex-none px-4">
+            {t("providers.views.manage")} <span className="provider-view-count">{managedProviders.length}</span>
+          </TabsTrigger>
+        </TabsList>
+        <AddCustomMcp onRefresh={props.onRefresh} />
+      </div>
       {showHostedCard ? (
         <div className="provider-hosted-section">
           <HostedAccessCard
@@ -881,7 +893,7 @@ function ProviderCatalog(props: ProviderCatalogProps): ReactNode {
             <SelectItem value="all">{t("providers.categories.all")}</SelectItem>
             {props.categoryOptions.map((option) => (
               <SelectItem key={option.category} value={option.category}>
-                {option.category} ({compactProviderCount(option.count)})
+                {option.displayName} ({compactProviderCount(option.count)})
               </SelectItem>
             ))}
           </SelectContent>
@@ -1228,6 +1240,7 @@ function ProviderDetail(props: ProviderDetailProps): ReactNode {
         </div>
       </div>
 
+      <CustomMcpSettings service={props.provider.service} connections={props.connections} onRefresh={props.onRefresh} />
       <OneKeyProviderOption
         marketplace={props.marketplace}
         provider={props.provider}
@@ -1568,7 +1581,11 @@ export function oauthAuthorizationRequestBody(
   manual?: ManualOAuthAuthorizationInput,
   authorizationOptionIds?: string[],
 ): OAuthAuthorizationRequestBody {
-  const body: OAuthAuthorizationRequestBody = { service, connectionName, authorizationOptionIds };
+  const body: OAuthAuthorizationRequestBody = {
+    service,
+    connectionName,
+    authorizationOptionIds: normalizeOAuthScopes(authorizationOptionIds),
+  };
   if (manual) {
     const { extra, secretExtra } = splitClientConfigFieldValues(
       clientConfigFieldsFor(manual.auth),
@@ -1728,11 +1745,11 @@ function ConnectionForm(props: ConnectionFormProps): ReactNode {
   const [pending, setPending] = useState(false);
   const [authorizationUrl, setAuthorizationUrl] = useState<string>();
   const [values, setValues] = useState<Record<string, string>>({});
-  const authorizationOptions = props.auth.type === "oauth2" && !remote ? props.auth.authorizationOptions : undefined;
-  const { selectedOptionIds: selectedAuthorizationOptionIds, toggleOption } = useOAuthAuthorizationOptions(
-    authorizationOptions,
-    props.connection?.profile?.grantedScopes,
-  );
+  const oauthAuth = props.auth.type === "oauth2" ? props.auth : undefined;
+  const authorizationOptions = remote ? undefined : oauthAuth?.authorizationOptions;
+  const defaultScopes =
+    props.oauthClientMode === "manual" ? oauthAuth?.scopes : (props.oauthConfig?.effectiveScopes ?? oauthAuth?.scopes);
+  const scopeSelection = useOAuthScopeSelection(defaultScopes, oauthAuth?.requiredScopes);
   const [manualClientId, setManualClientId] = useState("");
   const [manualClientSecret, setManualClientSecret] = useState("");
   const manualClientConfigFields = useMemo(() => clientConfigFieldsFor(props.auth), [props.auth]);
@@ -1825,6 +1842,7 @@ function ConnectionForm(props: ConnectionFormProps): ReactNode {
       } else {
         const manual = props.oauthClientMode === "manual" && !remote;
         const trackRequest = remote || Boolean(props.connection && props.oauthConfig?.oauthSource?.mode === "saas");
+        const authorizationOptionIds = remote ? undefined : scopeSelection.selectedScopes;
         const result = !trackRequest
           ? await apiPost<{ authorizationUrl: string; connectionRequestId?: string; expiresAt?: string }>(
               "/api/oauth/authorizations",
@@ -1832,7 +1850,7 @@ function ConnectionForm(props: ConnectionFormProps): ReactNode {
                 props.provider.service,
                 connectionName,
                 manual ? { auth: props.auth, values: manualValues } : undefined,
-                selectedAuthorizationOptionIds,
+                authorizationOptionIds,
               ),
             )
           : await apiPost<{ authorizationUrl: string; connectionRequestId: string; expiresAt: string }>(
@@ -1841,7 +1859,7 @@ function ConnectionForm(props: ConnectionFormProps): ReactNode {
                 service: props.provider.service,
                 connectionName,
                 appId: props.connection?.id,
-                authorizationOptionIds: authorizationOptions ? selectedAuthorizationOptionIds : undefined,
+                authorizationOptionIds,
               },
             );
         setAuthorizationUrl(result.authorizationUrl);
@@ -2000,29 +2018,12 @@ function ConnectionForm(props: ConnectionFormProps): ReactNode {
           ))}
         </>
       ) : null}
-      {authorizationOptions?.length ? (
-        <div className="form-grid">
-          <Label>
-            <span>Permissions</span>
-          </Label>
-          {authorizationOptions.map((option) => {
-            const checked = selectedAuthorizationOptionIds.includes(option.id);
-            return (
-              <label key={option.id} className="flex items-start gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={option.required}
-                  onChange={(event) => toggleOption(option.id, event.target.checked)}
-                />
-                <span>
-                  <strong>{option.label}</strong>
-                  <small className="block text-muted-foreground">{option.description}</small>
-                </span>
-              </label>
-            );
-          })}
-        </div>
+      {props.auth.type === "oauth2" && !remote && props.auth.supportsScopeSelection !== false ? (
+        <OAuthScopeEditor
+          options={authorizationOptions}
+          selection={scopeSelection}
+          requiredScopes={props.auth.requiredScopes}
+        />
       ) : null}
       {authDescription ? <small className="block text-muted-foreground">{authDescription}</small> : null}
       {fields.map((field) => (

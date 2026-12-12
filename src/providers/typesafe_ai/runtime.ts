@@ -1,5 +1,6 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers, ProviderFetch } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
+import type { ProviderFetch } from "../provider-runtime.ts";
 
 import {
   looseArray,
@@ -57,7 +58,6 @@ export async function validateTypesafeAiCredential(
   const models = parseModels(payload);
   return {
     profile: { accountId: "api_key", displayName: "TypeSafe AI API Key" },
-    grantedScopes: [],
     metadata: {
       apiBaseUrl: typesafeAiApiBaseUrl,
       validationEndpoint: "/v1/models",
@@ -74,13 +74,13 @@ interface TypesafeAiRequestOptions {
 async function requestTypesafeAiJson(
   path: string,
   options: TypesafeAiRequestOptions,
-  context: Pick<ApiKeyProviderContext, "apiKey" | "fetcher" | "signal">,
+  context: ApiKeyProviderContext,
   phase: TypesafeAiRequestPhase,
 ): Promise<unknown> {
   return runProviderRequest({ label: "TypeSafe AI", signal: context.signal }, async (signal) => {
     const headers = new Headers({
-      accept: "application/json",
-      authorization: `Bearer ${context.apiKey}`,
+      "accept": "application/json",
+      "authorization": `Bearer ${context.apiKey}`,
       "user-agent": providerUserAgent,
     });
     if (options.body) {
