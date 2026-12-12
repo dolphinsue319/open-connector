@@ -1,5 +1,5 @@
 import type { CredentialValidationResult, TransitFileWriter } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 import type { ComfyuiSamplingOptions, ComfyuiWorkflow } from "./workflows.ts";
 
 import {
@@ -13,15 +13,14 @@ import {
   requiredString,
 } from "../../core/cast.ts";
 import { encodePathSegment } from "../../core/request.ts";
+import { readTransitFileInput, uploadProviderUrlToTransitFile } from "../provider-files.ts";
 import {
   providerInputError,
   ProviderRequestError,
   providerUserAgent,
   readProviderErrorTextBody,
   readProviderJsonBody,
-  readTransitFileInput,
   setSearchParams,
-  uploadProviderUrlToTransitFile,
 } from "../provider-runtime.ts";
 import { buildImg2imgWorkflow, buildInpaintWorkflow, buildTxt2imgWorkflow, comfyuiSaveNodeId } from "./workflows.ts";
 
@@ -336,7 +335,7 @@ async function uploadInputImage(reference: unknown, field: string, context: Comf
 async function submitWorkflow(context: ComfyuiActionContext, workflow: Record<string, unknown>): Promise<string> {
   const response = await comfyuiFetch(context, "/prompt", {
     method: "POST",
-    headers: new Headers({ "content-type": "application/json", accept: "application/json" }),
+    headers: new Headers({ "content-type": "application/json", "accept": "application/json" }),
     body: JSON.stringify({ prompt: workflow, client_id: crypto.randomUUID() }),
   });
 

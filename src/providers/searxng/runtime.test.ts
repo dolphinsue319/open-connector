@@ -1,17 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setPrivateNetworkAccessAllowed } from "../../core/request.ts";
-import { customCredential } from "../kd-test-helpers.ts";
-import { credentialValidators, executors } from "./executors.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { customCredential, withPrivateNetwork } from "../kd-test-helpers.ts";
+import { credentialValidators as rawCredentialValidators, executors as rawExecutors } from "./executors.ts";
 import { buildSearxngUrl, defaultSearxngBaseUrl, normalizeSearxngBaseUrl } from "./runtime.ts";
 
 // The provider only reaches its self-hosted target when the deployment opts in
 // through OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK; mirror that here.
-beforeEach(() => {
-  setPrivateNetworkAccessAllowed(true);
-});
+const executors = withPrivateNetwork(rawExecutors);
+const credentialValidators = withPrivateNetwork(rawCredentialValidators);
 
 afterEach(() => {
-  setPrivateNetworkAccessAllowed(false);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -60,9 +57,8 @@ describe("buildSearxngUrl", () => {
 
 describe("searxng credential validation", () => {
   it("hits /config with NO auth header and stores the default base URL", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ engines: [], categories: ["general"] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ engines: [], categories: ["general"] }),
     );
 
     const result = await credentialValidators.customCredential?.({ values: {} }, { fetcher });
@@ -85,9 +81,8 @@ describe("searxng credential validation", () => {
   });
 
   it("validates against a configured base URL", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ engines: [], categories: ["general"] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ engines: [], categories: ["general"] }),
     );
 
     const result = await credentialValidators.customCredential?.(
@@ -100,8 +95,8 @@ describe("searxng credential validation", () => {
   });
 
   it("rejects a 200 that is not a SearXNG response", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => jsonResponse({ message: "hello" }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ message: "hello" }),
     );
 
     await expect(credentialValidators.customCredential?.({ values: {} }, { fetcher })).rejects.toThrow(
@@ -112,9 +107,8 @@ describe("searxng credential validation", () => {
 
 describe("searxng.config", () => {
   it("GETs /config from the local base URL with no auth header", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ engines: [{ name: "google" }], categories: ["general"], instance_name: "KD SearXNG" }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ engines: [{ name: "google" }], categories: ["general"], instance_name: "KD SearXNG" }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -130,9 +124,8 @@ describe("searxng.config", () => {
 
 describe("searxng.search", () => {
   it("GETs /search with q and format=json on the default base URL and no auth header", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ query: "claude", results: [{ url: "https://a", title: "A" }] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ query: "claude", results: [{ url: "https://a", title: "A" }] }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -152,9 +145,8 @@ describe("searxng.search", () => {
   });
 
   it("joins array categories into a comma list, forwards scalar params, and honors a configured baseUrl", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ query: "cats", results: [] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ query: "cats", results: [] }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -182,9 +174,8 @@ describe("searxng.search", () => {
   });
 
   it("forwards a whitespace-padded query verbatim instead of trimming it away", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ query: "  spaced  ", results: [] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ query: "  spaced  ", results: [] }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -199,3 +190,13 @@ describe("searxng.search", () => {
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
+
+describe("searxng private-network gate", () => {
+  it("refuses a private base URL unless the runtime binds the private-network opt-in", async () => {
+    const fetcher = vi.fn(async (): Promise<Response> => new Response("{}", { status: 200 }));
+    const input = { values: { baseUrl: "http://192.168.1.50:8080" } };
+
+    await expect(rawCredentialValidators.customCredential?.(input, { fetcher })).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});

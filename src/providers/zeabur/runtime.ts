@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ApiKeyProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, looseArray, optionalRawString, optionalRecord, optionalString } from "../../core/cast.ts";
 import {
@@ -82,9 +82,9 @@ export async function zeaburGraphqlRequest<TData>(context: ZeaburContext, input:
     response = await context.fetcher(zeaburApiUrl, {
       method: "POST",
       headers: {
-        authorization: `Bearer ${context.apiKey}`,
+        "authorization": `Bearer ${context.apiKey}`,
         "content-type": "application/json",
-        accept: "application/json",
+        "accept": "application/json",
         "user-agent": providerUserAgent,
       },
       body: JSON.stringify({ query: input.query, variables: input.variables ?? {} }),

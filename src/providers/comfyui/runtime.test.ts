@@ -1,19 +1,16 @@
 import type { TransitFileWriter } from "../../core/types.ts";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setPrivateNetworkAccessAllowed } from "../../core/request.ts";
-import { customCredential } from "../kd-test-helpers.ts";
-import { credentialValidators, executors } from "./executors.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { customCredential, withPrivateNetwork } from "../kd-test-helpers.ts";
+import { credentialValidators as rawCredentialValidators, executors as rawExecutors } from "./executors.ts";
 import { defaultComfyuiBaseUrl, normalizeComfyuiBaseUrl, resolveComfyuiBaseUrl } from "./runtime.ts";
 
 // The provider only reaches its self-hosted target when the deployment opts in
 // through OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK; mirror that here.
-beforeEach(() => {
-  setPrivateNetworkAccessAllowed(true);
-});
+const executors = withPrivateNetwork(rawExecutors);
+const credentialValidators = withPrivateNetwork(rawCredentialValidators);
 
 afterEach(() => {
-  setPrivateNetworkAccessAllowed(false);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -496,7 +493,7 @@ describe("comfyui.run_workflow", () => {
     const graph = {
       "1": { class_type: "LoadImage", inputs: { image: { fileId: "file_src" } } },
       "2": { class_type: "LoadImageMask", inputs: { image: { fileId: "file_mask", name: "m.png" }, channel: "red" } },
-      save: { class_type: "SaveImage", inputs: { images: ["1", 0] } },
+      "save": { class_type: "SaveImage", inputs: { images: ["1", 0] } },
     };
     const result = await executors["comfyui.run_workflow"]?.({ workflow: graph }, actionContext(fakeTransitFiles()));
 
@@ -508,7 +505,7 @@ describe("comfyui.run_workflow", () => {
       prompt: {
         "1": { inputs: { image: "source.png" } },
         "2": { inputs: { image: "source.png", channel: "red" } },
-        save: { inputs: { images: ["1", 0] } },
+        "save": { inputs: { images: ["1", 0] } },
       },
     });
     // The caller's graph is not mutated.
@@ -537,6 +534,16 @@ describe("comfyui.run_workflow", () => {
     const result = await executors["comfyui.run_workflow"]?.({}, actionContext(fakeTransitFiles()));
 
     expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
+describe("comfyui private-network gate", () => {
+  it("refuses a private base URL unless the runtime binds the private-network opt-in", async () => {
+    const fetcher = vi.fn(async (): Promise<Response> => new Response("{}", { status: 200 }));
+    const input = { values: { baseUrl: "http://192.168.1.50:8080" } };
+
+    await expect(rawCredentialValidators.customCredential?.(input, { fetcher })).rejects.toThrow();
     expect(fetcher).not.toHaveBeenCalled();
   });
 });

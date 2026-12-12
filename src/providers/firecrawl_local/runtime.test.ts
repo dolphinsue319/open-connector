@@ -1,17 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setPrivateNetworkAccessAllowed } from "../../core/request.ts";
-import { customCredential } from "../kd-test-helpers.ts";
-import { credentialValidators, executors } from "./executors.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { customCredential, withPrivateNetwork } from "../kd-test-helpers.ts";
+import { credentialValidators as rawCredentialValidators, executors as rawExecutors } from "./executors.ts";
 import { buildFirecrawlLocalApiUrl, defaultFirecrawlLocalBaseUrl, normalizeFirecrawlLocalBaseUrl } from "./runtime.ts";
 
 // The provider only reaches its self-hosted target when the deployment opts in
 // through OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK; mirror that here.
-beforeEach(() => {
-  setPrivateNetworkAccessAllowed(true);
-});
+const executors = withPrivateNetwork(rawExecutors);
+const credentialValidators = withPrivateNetwork(rawCredentialValidators);
 
 afterEach(() => {
-  setPrivateNetworkAccessAllowed(false);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -57,9 +54,8 @@ describe("buildFirecrawlLocalApiUrl", () => {
 
 describe("firecrawl_local credential validation", () => {
   it("hits /v2/crawl/active with NO auth header and stores the default base URL", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, crawls: [] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, crawls: [] }),
     );
 
     const result = await credentialValidators.customCredential?.({ values: {} }, { fetcher });
@@ -82,9 +78,8 @@ describe("firecrawl_local credential validation", () => {
   });
 
   it("validates against a configured base URL", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, crawls: [] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, crawls: [] }),
     );
 
     const result = await credentialValidators.customCredential?.(
@@ -97,8 +92,8 @@ describe("firecrawl_local credential validation", () => {
   });
 
   it("rejects a 200 that is not a Firecrawl response", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => jsonResponse({ message: "hello" }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ message: "hello" }),
     );
 
     await expect(credentialValidators.customCredential?.({ values: {} }, { fetcher })).rejects.toThrow(
@@ -109,9 +104,8 @@ describe("firecrawl_local credential validation", () => {
 
 describe("firecrawl_local.crawl_list_active", () => {
   it("GETs the active crawls from the local base URL with no auth header", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, crawls: [{ id: "c1" }] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, crawls: [{ id: "c1" }] }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -130,9 +124,8 @@ describe("firecrawl_local.crawl_list_active", () => {
 
 describe("firecrawl_local scrape / search / map", () => {
   it("POSTs scrape to the local base URL with no auth header and forwards the input body", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, data: { markdown: "# hi" } }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, data: { markdown: "# hi" } }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -155,9 +148,8 @@ describe("firecrawl_local scrape / search / map", () => {
   });
 
   it("POSTs search and folds top-level formats into scrapeOptions, honoring a configured baseUrl", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, data: [{ url: "https://a" }] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, data: [{ url: "https://a" }] }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -178,9 +170,8 @@ describe("firecrawl_local scrape / search / map", () => {
   });
 
   it("POSTs map with the input body", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, links: ["https://a", "https://b"] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, links: ["https://a", "https://b"] }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -199,9 +190,8 @@ describe("firecrawl_local scrape / search / map", () => {
 
 describe("firecrawl_local crawl / batch scrape jobs", () => {
   it("starts a crawl via POST with a nested scrapeOptions body", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, id: "job-1", url: "http://host.docker.internal:3002/v2/crawl/job-1" }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, id: "job-1", url: "http://host.docker.internal:3002/v2/crawl/job-1" }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -223,9 +213,8 @@ describe("firecrawl_local crawl / batch scrape jobs", () => {
   });
 
   it("gets a crawl job status via GET by id", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, status: "completed", total: 1, completed: 1, data: [{ markdown: "x" }] }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, status: "completed", total: 1, completed: 1, data: [{ markdown: "x" }] }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -242,9 +231,8 @@ describe("firecrawl_local crawl / batch scrape jobs", () => {
   });
 
   it("cancels a crawl job via DELETE by id", async () => {
-    const fetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, status: "cancelled" }),
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, status: "cancelled" }),
     );
     vi.stubGlobal("fetch", fetcher);
 
@@ -260,9 +248,8 @@ describe("firecrawl_local crawl / batch scrape jobs", () => {
   });
 
   it("starts a batch scrape via POST and gets its status via GET by id", async () => {
-    const startFetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, id: "batch-1" }),
+    const startFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, id: "batch-1" }),
     );
     vi.stubGlobal("fetch", startFetcher);
 
@@ -276,9 +263,8 @@ describe("firecrawl_local crawl / batch scrape jobs", () => {
     expect(startInit!.method).toBe("POST");
     expect(JSON.parse(startInit!.body as string)).toEqual({ urls: ["https://a", "https://b"], formats: ["markdown"] });
 
-    const getFetcher = vi.fn(
-      async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-        jsonResponse({ success: true, status: "completed", total: 2, completed: 2, data: [] }),
+    const getFetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+      jsonResponse({ success: true, status: "completed", total: 2, completed: 2, data: [] }),
     );
     vi.stubGlobal("fetch", getFetcher);
 
@@ -294,3 +280,13 @@ describe("firecrawl_local crawl / batch scrape jobs", () => {
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
+
+describe("firecrawl_local private-network gate", () => {
+  it("refuses a private base URL unless the runtime binds the private-network opt-in", async () => {
+    const fetcher = vi.fn(async (): Promise<Response> => new Response("{}", { status: 200 }));
+    const input = { values: { baseUrl: "http://192.168.1.50:8080" } };
+
+    await expect(rawCredentialValidators.customCredential?.(input, { fetcher })).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});

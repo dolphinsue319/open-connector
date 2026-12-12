@@ -1,8 +1,9 @@
 import type { CredentialValidators, ProviderExecutors } from "../../core/types.ts";
-import type { OAuthProviderContext, ProviderActionHandlers } from "../provider-runtime.ts";
+import type { OAuthProviderContext, ProviderActionHandlers } from "../provider-executors.ts";
 
 import { optionalStringOrNull, requiredString } from "../../core/cast.ts";
-import { defineOAuthProviderExecutors, providerInputError, providerResponseError } from "../provider-runtime.ts";
+import { defineOAuthProviderExecutors } from "../provider-executors.ts";
+import { providerInputError, providerResponseError } from "../provider-runtime.ts";
 import { googleJsonRequest, googleRequest } from "./runtime-request.ts";
 
 const service = "google_workspace_admin";

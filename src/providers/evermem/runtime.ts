@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -337,8 +337,8 @@ export async function requestEvermemJson<T>(input: EvermemRequestInput): Promise
 
 async function evermemFetch(input: EvermemRequestInput): Promise<Response> {
   const headers = new Headers({
-    Accept: "application/json",
-    Authorization: `Bearer ${input.apiKey}`,
+    "Accept": "application/json",
+    "Authorization": `Bearer ${input.apiKey}`,
     "User-Agent": providerUserAgent,
   });
 

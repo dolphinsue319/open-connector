@@ -1,5 +1,5 @@
 import type { CredentialValidationResult, TransitFileWriter } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import { compactObject, optionalRecord, optionalString, requiredString } from "../../core/cast.ts";
 import { readBoundedResponseBytes } from "../../core/request.ts";
@@ -167,7 +167,7 @@ async function openscadPost(
 ): Promise<Response> {
   const response = await openscadFetch(context, path, {
     method: "POST",
-    headers: new Headers({ "user-agent": providerUserAgent, "content-type": "application/json", accept: "*/*" }),
+    headers: new Headers({ "user-agent": providerUserAgent, "content-type": "application/json", "accept": "*/*" }),
     body: JSON.stringify(body),
   });
   if (!response.ok) {
@@ -182,7 +182,7 @@ async function openscadGetJson(
 ): Promise<unknown> {
   const response = await openscadFetch(context, path, {
     method: "GET",
-    headers: new Headers({ "user-agent": providerUserAgent, accept: "application/json" }),
+    headers: new Headers({ "user-agent": providerUserAgent, "accept": "application/json" }),
   });
 
   const text = await response.text();

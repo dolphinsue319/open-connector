@@ -1,19 +1,16 @@
 import type { TransitFileWriter } from "../../core/types.ts";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setPrivateNetworkAccessAllowed } from "../../core/request.ts";
-import { customCredential } from "../kd-test-helpers.ts";
-import { credentialValidators, executors } from "./executors.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { customCredential, withPrivateNetwork } from "../kd-test-helpers.ts";
+import { credentialValidators as rawCredentialValidators, executors as rawExecutors } from "./executors.ts";
 import { defaultOpenscadBaseUrl, normalizeOpenscadBaseUrl, resolveOpenscadBaseUrl } from "./runtime.ts";
 
 // The provider only reaches its self-hosted target when the deployment opts in
 // through OOMOL_CONNECT_ALLOW_PRIVATE_NETWORK; mirror that here.
-beforeEach(() => {
-  setPrivateNetworkAccessAllowed(true);
-});
+const executors = withPrivateNetwork(rawExecutors);
+const credentialValidators = withPrivateNetwork(rawCredentialValidators);
 
 afterEach(() => {
-  setPrivateNetworkAccessAllowed(false);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -222,5 +219,15 @@ describe("openscad.render_2d", () => {
       source: "square([20,10]);",
       format: "svg",
     });
+  });
+});
+
+describe("openscad private-network gate", () => {
+  it("refuses a private base URL unless the runtime binds the private-network opt-in", async () => {
+    const fetcher = vi.fn(async (): Promise<Response> => new Response("{}", { status: 200 }));
+    const input = { values: { baseUrl: "http://192.168.1.50:8080" } };
+
+    await expect(rawCredentialValidators.customCredential?.(input, { fetcher })).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });

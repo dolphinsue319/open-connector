@@ -42,7 +42,7 @@ export async function googleRequest(url: string, input: GoogleRequestOptions): P
     input.fetcher(url, {
       method,
       headers: {
-        authorization: `Bearer ${input.accessToken}`,
+        "authorization": `Bearer ${input.accessToken}`,
         "user-agent": providerUserAgent,
         ...(hasJsonBody ? { "content-type": "application/json" } : {}),
       },

@@ -1,5 +1,5 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlers } from "../provider-executors.ts";
 
 import {
   compactObject,
@@ -393,7 +393,7 @@ async function requestRedmineJson<T>(input: RedmineRequestInput): Promise<{ payl
 
 async function redmineFetch(input: RedmineRequestInput): Promise<Response> {
   const headers = new Headers({
-    Accept: "application/json",
+    "Accept": "application/json",
     "X-Redmine-API-Key": input.apiKey,
     "User-Agent": providerUserAgent,
   });
