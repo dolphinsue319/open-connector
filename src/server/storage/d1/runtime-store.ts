@@ -36,12 +36,14 @@ import { ConnectionRequestStore } from "../connection-request-store.ts";
 import { SqlConnectionStore } from "../connection-store.ts";
 import { CustomMcpStore } from "../custom-mcp-store.ts";
 import { SqlOAuthStateStore } from "../oauth-state-store.ts";
+import { SqlProviderClientStore } from "../provider-client-store.ts";
 import {
   listRunLogs,
   parseJson,
   readRunLogRow,
   readRuntimePolicyRow,
   readRuntimeTokenRow,
+  decodeOAuthClientConfigs,
   readString,
   runtimeTokenColumns,
 } from "../runtime-sql.ts";
@@ -51,7 +53,7 @@ import { SqlTriggerStore } from "../trigger-store.ts";
 
 type SecretJsonTable = "oauth_client_configs";
 
-export interface D1RuntimeDatabaseOptions {
+interface D1RuntimeDatabaseOptions {
   runLimit?: number;
   secretCodec?: ISecretCodec;
 }
@@ -62,6 +64,7 @@ export class D1RuntimeDatabase implements RuntimeDatabase {
   readonly connectionRequestStore: ConnectionRequestStore;
   readonly connectionStore: SqlConnectionStore;
   readonly triggerStore: SqlTriggerStore;
+  readonly providerClients: SqlProviderClientStore;
   readonly oauthClientConfigStore: D1OAuthClientConfigStore;
   readonly oauthStateStore: SqlOAuthStateStore;
   readonly runtimeTokenStore: D1RuntimeTokenStore;
@@ -89,6 +92,7 @@ export class D1RuntimeDatabase implements RuntimeDatabase {
     this.connectionStore = new SqlConnectionStore(transaction, secretCodec);
     this.triggerStore = new SqlTriggerStore(transaction, secretCodec);
     this.saasProjectStore = new SaasProjectStore(transaction, secretCodec);
+    this.providerClients = new SqlProviderClientStore(transaction, secretCodec);
     this.oauthClientConfigStore = new D1OAuthClientConfigStore(database, secretCodec);
     this.oauthStateStore = new SqlOAuthStateStore(transaction, secretCodec);
     this.runtimeTokenStore = new D1RuntimeTokenStore(database);
@@ -169,7 +173,7 @@ export class D1OAuthClientConfigStore implements IOAuthClientConfigStore {
         `
         insert into oauth_client_configs (service, value, updated_at)
         values (?, ?, ?)
-        on conflict(service) do update set value = excluded.value, updated_at = excluded.updated_at
+        on conflict(service) do update set client_ref=null, value = excluded.value, updated_at = excluded.updated_at
       `,
       )
       .bind(config.service, await this.secretCodec.encode(JSON.stringify(config)), new Date().toISOString())
@@ -180,13 +184,11 @@ export class D1OAuthClientConfigStore implements IOAuthClientConfigStore {
     await this.database.prepare("delete from oauth_client_configs where service = ?").bind(service).run();
   }
 
-  async list(): Promise<OAuthClientConfig[]> {
+  async list(excludedServices?: ReadonlySet<string>): Promise<OAuthClientConfig[]> {
     const { results } = await this.database
-      .prepare("select value from oauth_client_configs order by service")
+      .prepare("select service, value from oauth_client_configs order by service")
       .all<RuntimeRow>();
-    return await Promise.all(
-      results.map(async (row) => parseJson<OAuthClientConfig>(await this.secretCodec.decode(readString(row, "value")))),
-    );
+    return decodeOAuthClientConfigs(results, this.secretCodec, excludedServices);
   }
 }
 

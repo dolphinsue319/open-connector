@@ -43,7 +43,7 @@ type AddressfinderActionHandler = (
   context: AddressfinderActionContext,
 ) => Promise<unknown>;
 
-export const addressfinderActionHandlers: ProviderActionHandlers<"addressfinder", AddressfinderActionHandler> = {
+const addressfinderActionHandlers: ProviderActionHandlers<"addressfinder", AddressfinderActionHandler> = {
   find_au_addresses(input, context) {
     return executeAutocomplete("au", "/au/address/autocomplete", input, context);
   },
@@ -219,7 +219,7 @@ function executeVerification(
       return {
         success: readBoolean(record.success, true),
         matched: optionalBooleanOrNull(record.matched),
-        address: readNullableRecord(record.address),
+        address: readVerificationAddress(record, country),
         meta: { country, endpoint: path },
         raw: record,
       };
@@ -402,6 +402,21 @@ function requireAddressfinderApiSecret(values: Record<string, unknown>): string 
 
 function readBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
+}
+
+function readVerificationAddress(
+  record: Record<string, unknown>,
+  country: AddressfinderCountry,
+): Record<string, unknown> | null {
+  if (country === "au") return readNullableRecord(record.address);
+
+  // The New Zealand endpoint returns the matched address fields at the top level, unlike the Australian endpoint.
+  // Drop the nested address key too: an unmatched response that still carries address: null would otherwise
+  // come back as a non-null address object whose only property is a null address.
+  const address = Object.fromEntries(
+    Object.entries(record).filter(([key]) => key !== "success" && key !== "matched" && key !== "address"),
+  );
+  return Object.keys(address).length > 0 ? address : null;
 }
 
 function readNullableRecord(value: unknown): Record<string, unknown> | null {

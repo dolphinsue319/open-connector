@@ -87,10 +87,11 @@ const operations: ProviderActionSources<"pipedrive", Operation> = {
   get_stage: { method: "GET", path: "/api/v2/stages/{id}", idField: "stageId", itemKey: "stage" },
 };
 
-export const pipedriveActionHandlers: ProviderActionHandlers<"pipedrive", PipedriveActionHandler> =
-  mapProviderActionSources(service, operations, (_name, operation): PipedriveActionHandler =>
-    executeOperation(operation),
-  );
+const pipedriveActionHandlers: ProviderActionHandlers<"pipedrive", PipedriveActionHandler> = mapProviderActionSources(
+  service,
+  operations,
+  (_name, operation): PipedriveActionHandler => executeOperation(operation),
+);
 
 export const executors: ProviderExecutors = defineProviderExecutors<PipedriveContext>({
   service,
@@ -355,8 +356,7 @@ function readErrorMessage(payload: unknown): string | undefined {
 
 function readNextCursor(record: Record<string, unknown>): string | null {
   const additionalData = optionalRecord(record.additional_data);
-  const pagination = optionalRecord(additionalData?.pagination);
-  return optionalString(pagination?.next_cursor) ?? null;
+  return optionalString(additionalData?.next_cursor) ?? null;
 }
 
 function stringRecordWithout(input: Record<string, unknown>, omitted: string[]): Record<string, string | undefined> {

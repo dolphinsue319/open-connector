@@ -5,20 +5,22 @@ import { compactObject, optionalInteger, optionalNumber, optionalRecord, optiona
 import { jsonObject, readBoundedResponseBytes } from "../../core/request.ts";
 import {
   isAbortLikeError,
+  providerInputError,
   providerUserAgent,
   ProviderRequestError,
   defaultProviderRequestTimeoutMs,
 } from "../provider-runtime.ts";
 
 export const geminiApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
-export const geminiDefaultTextModel = "gemini-2.5-flash";
-export const geminiDefaultEmbeddingModel = "gemini-embedding-001";
-export const geminiDefaultTokenCountModel = "gemini-3.6-flash";
-export const geminiDefaultImageModel = "gemini-3-pro-image-preview";
-export const geminiDefaultVideoModel = "veo-3.0-generate-001";
+// gemini-2.5-flash was retired on 2026-12-01 and is rerouted to a Flash-Lite model.
+const geminiDefaultTextModel = "gemini-3.6-flash";
+const geminiDefaultEmbeddingModel = "gemini-embedding-001";
+const geminiDefaultTokenCountModel = "gemini-3.6-flash";
+const geminiDefaultImageModel = "gemini-3-pro-image-preview";
+const geminiDefaultVideoModel = "veo-3.0-generate-001";
 export const geminiDefaultVideoPollIntervalMs = 10_000;
 export const geminiDefaultVideoMaxWaitMs: number = 12 * 60_000;
-export const geminiDefaultRequestTimeoutMs = 10_000;
+const geminiDefaultRequestTimeoutMs = 10_000;
 
 type GeminiErrorMode = "validate" | "execute";
 
@@ -65,7 +67,7 @@ export interface GeminiRuntimeContext extends ApiKeyProviderContext {
   maxWaitMs: number;
 }
 
-export function geminiHeaders(apiKey: string): Record<string, string> {
+function geminiHeaders(apiKey: string): Record<string, string> {
   return {
     "content-type": "application/json",
     "user-agent": providerUserAgent,
@@ -73,17 +75,17 @@ export function geminiHeaders(apiKey: string): Record<string, string> {
   };
 }
 
-export function resolveGeminiModel(value: unknown, fallback: string): string {
+function resolveGeminiModel(value: unknown, fallback: string): string {
   const model = optionalString(value);
   return model || fallback;
 }
 
-export function buildModelResource(model: string): string {
+function buildModelResource(model: string): string {
   const trimmed = model.trim();
   return trimmed.startsWith("models/") ? trimmed : `models/${trimmed}`;
 }
 
-export function buildOperationResource(operationName: string, defaultModel: string = geminiDefaultVideoModel): string {
+function buildOperationResource(operationName: string, defaultModel: string = geminiDefaultVideoModel): string {
   const trimmed = operationName.trim();
   if (!trimmed) {
     throw new ProviderRequestError(400, "operation_name is required");
@@ -173,7 +175,7 @@ export async function generateGeminiContent(
     },
     context,
     "generate_content",
-    geminiDefaultRequestTimeoutMs,
+    resolveGeminiTimeoutMs(input.timeout, geminiDefaultRequestTimeoutMs),
   );
 
   await assertGeminiResponse(response, "execute", "generate_content");
@@ -536,7 +538,11 @@ function resolveGeminiTimeoutMs(timeoutSeconds: unknown, fallbackMs: number): nu
     return fallbackMs;
   }
 
-  return timeout * 1000;
+  if (timeout > 300) {
+    throw providerInputError("timeout must not exceed 300 seconds");
+  }
+
+  return Math.max(1, Math.round(timeout * 1000));
 }
 
 function asStringArrayOrUndefined(value: unknown): string[] | undefined {
@@ -816,9 +822,10 @@ function extractRaiFiltering(payload: Record<string, unknown>): GeminiRaiFilteri
     optionalInteger(metadata?.filtered_count) ??
     optionalInteger(metadata?.raiMediaFilteredCount) ??
     optionalInteger(metadata?.rai_media_filtered_count) ??
-    filterReasons.length;
+    optionalInteger(responseDetails?.raiMediaFilteredCount) ??
+    optionalInteger(responseDetails?.rai_media_filtered_count);
 
-  if (filterReasons.length === 0 && filteredCount === undefined) {
+  if (filterReasons.length === 0 && (filteredCount === undefined || filteredCount <= 0)) {
     return null;
   }
 

@@ -1,4 +1,5 @@
 import type { CustomProvider } from "../provider.ts";
+import type { CloudflareExecutionContext } from "./cloudflare.ts";
 import type {
   AssetsBinding,
   D1DatabaseBinding,
@@ -97,6 +98,63 @@ describe("cloudflare worker", () => {
       { allowPrivateNetwork: false, trustedHosts: [] },
       { allowPrivateNetwork: false, trustedHosts: ["api.example.com"] },
     ]);
+  });
+
+  it("waits on the boot promise so an interrupted cold start cannot orphan it", async () => {
+    const env = createEnv();
+    const bootPromises: Promise<unknown>[] = [];
+    const ctx: Parameters<typeof worker.fetch>[2] = {
+      waitUntil: (promise) => {
+        bootPromises.push(promise);
+      },
+      passThroughOnException() {},
+    };
+    const response = await worker.fetch(new Request("https://boot-wait.example.com/health"), env, ctx);
+    expect(response.status).toBe(200);
+    expect(bootPromises).toHaveLength(1);
+    // The waited promise is the memoized boot promise itself, so the creating invocation stays alive
+    // until the application exists and the isolate-level cache slot can never hold a dead promise.
+    await expect(Promise.resolve(bootPromises[0])).resolves.toMatchObject({ app: expect.anything() });
+  });
+
+  it("keeps both OAuth handler initialization and runtime boot alive with OAUTH_KV", async () => {
+    // Node cannot import the provider's cloudflare:workers dependency. Forward normal routes as the provider does.
+    vi.doMock("@cloudflare/workers-oauth-provider", () => ({
+      default: class {
+        fetch: typeof worker.fetch;
+        constructor({ defaultHandler }: { defaultHandler: Pick<typeof worker, "fetch"> }) {
+          this.fetch = defaultHandler.fetch;
+        }
+      },
+    }));
+    try {
+      const origin = "https://oauth-boot.example.com";
+      const env = {
+        ...createEnv(),
+        OAUTH_KV: new MemoryKVNamespace(),
+        OOMOL_CONNECT_ORIGIN: origin,
+        OOMOL_CONNECT_ENCRYPTION_KEY: "test-encryption-key",
+        OOMOL_CONNECT_ADMIN_TOKEN: "test-admin",
+      };
+      const pending: Promise<unknown>[] = [];
+      const response = await createCloudflareWorker().fetch(new Request(origin + "/health"), env, {
+        ...createExecutionContext(),
+        waitUntil: (promise) => pending.push(promise),
+      });
+      expect(response.status).toBe(200);
+      expect(await Promise.all(pending)).toMatchObject([{ fetch: expect.any(Function) }, { app: expect.anything() }]);
+    } finally {
+      vi.doUnmock("@cloudflare/workers-oauth-provider");
+    }
+  });
+
+  it("boots and serves repeat requests when called without an execution context", async () => {
+    const env = createEnv();
+    const noContext = undefined as unknown as CloudflareExecutionContext;
+    const first = await worker.fetch(new Request("https://no-ctx-boot.example.com/health"), env, noContext);
+    expect(first.status).toBe(200);
+    const second = await worker.fetch(new Request("https://no-ctx-boot.example.com/health"), env, noContext);
+    expect(second.status).toBe(200);
   });
 
   it.each(["", " ", "\t\n"])(
@@ -303,6 +361,121 @@ describe("cloudflare worker", () => {
     );
     expect(getResponse.status).toBe(200);
     await expect(getResponse.text()).resolves.toBe("r2-payload");
+  });
+});
+
+describe("cloudflare worker OAuth clients from the environment", () => {
+  const oauthApp = {
+    service: "envapp",
+    displayName: "Env App",
+    categories: ["Developer Tools"],
+    authTypes: ["oauth2"],
+    auth: [
+      {
+        type: "oauth2",
+        authorizationUrl: "https://envapp.example.com/oauth/authorize",
+        tokenUrl: "https://envapp.example.com/oauth/token",
+        scopes: ["read"],
+        tokenEndpointAuthMethod: "client_secret_post",
+      },
+    ],
+    actions: [],
+  };
+  // The default worker has already cached a catalog without this provider, so these tests use their own.
+  const oauthWorker = createCloudflareWorker();
+  const databases: SqliteD1Database[] = [];
+  afterEach(() => {
+    for (const database of databases.splice(0)) database.close();
+  });
+
+  function createOAuthEnv(variables: Record<string, string>): CloudflareEnv {
+    const database = new SqliteD1Database();
+    databases.push(database);
+    return {
+      ...createEnv(),
+      DB: database,
+      ASSETS: memoryAssets({
+        "/catalog/index.json": { version: 1, providerCount: 2, chunks: ["apps-0000.json"] },
+        "/catalog/apps-0000.json": [provider, oauthApp],
+      }),
+      ...variables,
+    };
+  }
+
+  function send(env: CloudflareEnv, origin: string, path: string, init?: RequestInit): Promise<Response> {
+    return oauthWorker.fetch(new Request(`${origin}${path}`, init), env, createExecutionContext());
+  }
+
+  it("authorizes with the environment client, lists it without its secret, and refuses admin writes", async () => {
+    const origin = "https://oauth-env.example.com";
+    const env = createOAuthEnv({
+      OAUTH_ENVAPP_CLIENT_ID: "env-client-id",
+      OAUTH_ENVAPP_CLIENT_SECRET: "env-client-secret",
+    });
+
+    const list = await send(env, origin, "/api/oauth/configs");
+    expect(list.status).toBe(200);
+    const body = await list.text();
+    expect(JSON.parse(body)).toMatchObject([
+      { service: "envapp", configured: true, clientId: "env-client-id", configSource: "environment" },
+    ]);
+    expect(body).not.toContain("env-client-secret");
+
+    const started = await send(env, origin, "/api/oauth/connection-requests", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ service: "envapp", connectionName: "work" }),
+    });
+    expect(started.status).toBe(200);
+    const { authorizationUrl } = (await started.json()) as { authorizationUrl: string };
+    expect(new URL(authorizationUrl).searchParams.get("client_id")).toBe("env-client-id");
+
+    for (const init of [
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ clientId: "stored-client-id", clientSecret: "stored-client-secret" }),
+      },
+      { method: "DELETE" },
+    ]) {
+      const response = await send(env, origin, "/api/oauth/configs/envapp", init);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: "oauth_client_config_from_environment" } });
+    }
+  });
+
+  it("keeps the admin API path when no environment client is set", async () => {
+    const origin = "https://oauth-env-unset.example.com";
+    const env = createOAuthEnv({});
+
+    const saved = await send(env, origin, "/api/oauth/configs/envapp", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: "stored-client-id", clientSecret: "stored-client-secret" }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ configured: true, configSource: "stored" });
+    const list = await send(env, origin, "/api/oauth/configs");
+    const body = await list.text();
+    expect(JSON.parse(body)).toMatchObject([{ service: "envapp", clientId: "stored-client-id" }]);
+    expect(body).not.toContain("stored-client-secret");
+  });
+
+  it("fails startup for a half pair, naming the missing variable", async () => {
+    const env = createOAuthEnv({ OAUTH_ENVAPP_CLIENT_ID: "env-client-id" });
+    await expect(send(env, "https://oauth-env-half.example.com", "/health")).rejects.toThrow(
+      "OAUTH_ENVAPP_CLIENT_SECRET is required when OAUTH_ENVAPP_CLIENT_ID is set.",
+    );
+  });
+
+  it("fails startup for a variable that names a non-OAuth or unknown service", async () => {
+    for (const [name, message] of [
+      ["OAUTH_EXAMPLE", "example does not support oauth2"],
+      ["OAUTH_NOPE", "OAUTH_NOPE_CLIENT_ID"],
+    ]) {
+      const env = createOAuthEnv({ [`${name}_CLIENT_ID`]: "id", [`${name}_CLIENT_SECRET`]: "secret" });
+      await expect(send(env, "https://oauth-env-unknown.example.com", "/health")).rejects.toThrow(message);
+    }
   });
 });
 

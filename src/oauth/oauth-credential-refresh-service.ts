@@ -7,7 +7,7 @@ import { ConnectionError } from "../connection-error.ts";
 import { optionalRecord, optionalString, stringRecord } from "../core/cast.ts";
 import { isOAuthCredentialExpired } from "../credential-resolver.ts";
 import { providerFetch } from "../providers/provider-runtime.ts";
-import { readOAuthClientConfigMetadata } from "./oauth-client-config-service.ts";
+import { readOAuthClientConfigMetadata, resolveOAuthClientSnapshot } from "./oauth-client-config-service.ts";
 import { readOAuthScopes } from "./oauth-scopes.ts";
 import { expiresAtFromLifetime, requestRefreshToken, requestTokenRevocation } from "./oauth-token.ts";
 
@@ -19,7 +19,7 @@ type OAuthCredential = Extract<ResolvedCredential, { authType: "oauth2" }>;
  * (or could not be reached) — the credential is deleted locally either way —
  * `unsupported` when the provider declares no revocation endpoint or the
  * connection held no OAuth token to revoke, and `skipped` when the caller
- * asked to keep the grant (`revoke: false`).
+ * asked to keep the grant (`revoke: false`) or revocation might affect another connection.
  */
 export type OAuthRevocationOutcome = "done" | "failed" | "unsupported" | "skipped";
 
@@ -46,8 +46,11 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
 
   async refresh(service: string, credential: OAuthCredential): Promise<OAuthCredential> {
     const auth = this.clientConfigs.getOAuthDefinition(service);
-    const config =
-      readOAuthClientConfigMetadata(service, credential.metadata) ?? (await this.clientConfigs.getConfig(service));
+    const config = await resolveOAuthClientSnapshot(
+      this.clientConfigs,
+      service,
+      readOAuthClientConfigMetadata(service, credential.metadata),
+    );
     if (!config) {
       throw new ConnectionError(
         "oauth_client_config_required",
@@ -150,8 +153,10 @@ export class OAuthCredentialRefreshService implements IOAuthCredentialRefresher 
       new ConnectionError("oauth_token_revocation_failed", message);
     const providerOAuth = await this.providerLoader?.loadProviderOAuthRuntime?.(service);
     if (!providerOAuth?.revokeAccessToken && !auth.revocationUrl) return "unsupported";
-    const config =
-      readOAuthClientConfigMetadata(service, credential.metadata) ?? (await this.clientConfigs.getConfig(service));
+    const snapshot = readOAuthClientConfigMetadata(service, credential.metadata);
+    const config = await resolveOAuthClientSnapshot(this.clientConfigs, service, snapshot);
+    if (!config && snapshot?.useDeploymentSecret)
+      throw createError("The deployment OAuth client for this grant has changed.");
     if (providerOAuth?.revokeAccessToken) {
       if (!config) throw createError(`Configure an OAuth client for ${service} before revoking its token.`);
       // A failed renewal must not prevent revocation of the tokens we already hold.

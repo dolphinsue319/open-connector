@@ -11,6 +11,7 @@ import { ActionPolicyService, parseActionPolicyList } from "../core/action-polic
 import { PromiseCache } from "../core/promise-cache.ts";
 import { parseEgressTrustedHosts, parsePrivateNetworkAccessFlag } from "../core/request.ts";
 import { readMcpOAuthClientMetadata } from "../custom-mcp/definition.ts";
+import { listOAuthClientEnvironmentVariables } from "../oauth/oauth-client-config-environment.ts";
 import { ProviderLoader } from "../providers/provider-loader.ts";
 import { excludedServices, executorModules } from "../providers/registry.cloudflare.generated.ts";
 import { SaasCleanupService } from "../saas/saas-cleanup-service.ts";
@@ -35,7 +36,7 @@ export interface CloudflareExecutionContext {
 
 const secretCodecCache = new PromiseCache<ISecretCodec>();
 
-export interface CloudflareWorkerOptions {
+interface CloudflareWorkerOptions {
   /**
    * Providers registered next to the bundled ones, as with `createConnectorRuntime({ customProviders })`. A bundled or
    * duplicate service id throws when the worker is created.
@@ -65,9 +66,20 @@ export function createCloudflareWorker(options: CloudflareWorkerOptions = {}): C
   const appCache = new PromiseCache<ConnectApp>();
   const mcpOAuthCache = new PromiseCache<McpOAuthHandler>();
 
-  async function fetchRuntime(request: Request, env: CloudflareEnv): Promise<Response> {
+  async function fetchRuntime(
+    request: Request,
+    env: CloudflareEnv,
+    ctx?: CloudflareExecutionContext,
+  ): Promise<Response> {
     const publicOrigin = resolvePublicOrigin(request, env);
-    const { app } = await appCache.get(createCacheKey(env, publicOrigin), () => createCloudflareApp(env, publicOrigin));
+    const booting = appCache.get(createCacheKey(env, publicOrigin), () => createCloudflareApp(env, publicOrigin));
+    // The boot promise is memoized in the isolate for later requests. Under the cross-request promise
+    // resolution flag a promise only settles in the request that created it, so a cold start interrupted
+    // by a request that ended (a client disconnect mid-boot) would leave the slot pending forever and
+    // every later request on the isolate would fail on the await. Waiting on the boot promise keeps the
+    // creating invocation alive until it settles, which closes that window.
+    ctx?.waitUntil(booting);
+    const { app } = await booting;
     const response = await app.fetch(request, env);
     if (response.status === 404 && env.ASSETS && shouldServeAsset(request)) {
       return env.ASSETS.fetch(request);
@@ -131,6 +143,7 @@ export function createCloudflareWorker(options: CloudflareWorkerOptions = {}): C
         blockedTriggers: parseActionPolicyList(env.OOMOL_CONNECT_BLOCKED_TRIGGERS),
       }),
       allowedCustomOAuth: parseActionPolicyList(env.OOMOL_CONNECT_ALLOWED_CUSTOM_OAUTH),
+      oauthClientEnvironment: env,
       oauthResultOrigins: parseOAuthResultOrigins(env.OOMOL_CONNECT_OAUTH_RESULT_ORIGINS),
       customMcpOAuthClient: readMcpOAuthClientMetadata({
         clientName: env.OOMOL_CONNECT_CUSTOM_MCP_CLIENT_NAME,
@@ -188,7 +201,11 @@ export function createCloudflareWorker(options: CloudflareWorkerOptions = {}): C
         );
         await triggerMaintenance.run();
       };
-      ctx.waitUntil(Promise.all([cleanup.run(), triggerCleanup()]).then(() => undefined));
+      ctx.waitUntil(
+        Promise.all([cleanup.run(), triggerCleanup(), database.connectionStore.grants?.cleanup()]).then(
+          () => undefined,
+        ),
+      );
     },
     async fetch(request: Request, env: CloudflareEnv, ctx: CloudflareExecutionContext): Promise<Response> {
       if (env.OAUTH_KV) {
@@ -202,13 +219,15 @@ export function createCloudflareWorker(options: CloudflareWorkerOptions = {}): C
           });
         }
         const origin = env.OOMOL_CONNECT_ORIGIN.trim().replace(/\/+$/, "");
-        const oauth = await mcpOAuthCache.get(origin, async () => {
+        const initializing = mcpOAuthCache.get(origin, async () => {
           const { createMcpOAuthHandler } = await import("./cloudflare/mcp-oauth.ts");
           return createMcpOAuthHandler(origin, fetchRuntime);
         });
+        ctx.waitUntil(initializing);
+        const oauth = await initializing;
         return oauth.fetch(request, env, ctx);
       }
-      return fetchRuntime(request, env);
+      return fetchRuntime(request, env, ctx);
     },
   };
 }
@@ -254,6 +273,7 @@ function createCacheKey(env: CloudflareEnv, publicOrigin: string): string {
     blockedTriggers: env.OOMOL_CONNECT_BLOCKED_TRIGGERS ?? "",
     blockedProxies: env.OOMOL_CONNECT_BLOCKED_PROXIES ?? "",
     allowedCustomOAuth: env.OOMOL_CONNECT_ALLOWED_CUSTOM_OAUTH ?? "",
+    oauthClients: listOAuthClientEnvironmentVariables(env),
     oauthResultOrigins: env.OOMOL_CONNECT_OAUTH_RESULT_ORIGINS ?? "",
     customMcpClientName: env.OOMOL_CONNECT_CUSTOM_MCP_CLIENT_NAME ?? "",
     customMcpClientLogoUri: env.OOMOL_CONNECT_CUSTOM_MCP_CLIENT_LOGO_URI ?? "",

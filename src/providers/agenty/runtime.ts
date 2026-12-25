@@ -11,8 +11,8 @@ import {
   defaultProviderRequestTimeoutMs,
 } from "../provider-runtime.ts";
 
-export const agentyApiBaseUrl = "https://api.agenty.com/v2";
-export const agentyBrowserBaseUrl = "https://browser.agenty.com/api";
+const agentyApiBaseUrl = "https://api.agenty.com/v2";
+const agentyBrowserBaseUrl = "https://browser.agenty.com/api";
 const agentyValidationPath = "/agents";
 
 export type AgentyRuntimeContext = {
@@ -408,7 +408,7 @@ async function clearListRows(input: Record<string, unknown>, context: AgentyRunt
 async function downloadListRows(input: Record<string, unknown>, context: AgentyRuntimeContext) {
   const listId = asRequiredIdentifier(input.list_id, "list_id");
   const response = await requestAgentyApiResponse({
-    path: `/lists/${listId}/download`,
+    path: `/lists/${listId}/rows/download`,
     context,
   });
   return {

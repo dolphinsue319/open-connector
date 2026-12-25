@@ -20,6 +20,7 @@ import { CustomMcpCatalog } from "../custom-mcp/catalog.ts";
 import { CustomMcpLoader } from "../custom-mcp/loader.ts";
 import { CustomMcpService } from "../custom-mcp/service.ts";
 import { MarketplaceService } from "../marketplace/marketplace-service.ts";
+import { readOAuthClientEnvironment } from "../oauth/oauth-client-config-environment.ts";
 import { OAuthClientConfigService } from "../oauth/oauth-client-config-service.ts";
 import { OAuthCredentialRefreshService } from "../oauth/oauth-credential-refresh-service.ts";
 import { OAuthFlowService } from "../oauth/oauth-flow-service.ts";
@@ -39,7 +40,7 @@ import { resolveOAuthServerConfig } from "./oauth/config.ts";
 import { resolveOAuthAccessToken } from "./oauth/token-endpoint.ts";
 import { RuntimeTokenService } from "./storage/runtime-token-service.ts";
 
-export interface ConnectAppOptions {
+interface ConnectAppOptions {
   network?: ProviderNetworkPolicy;
   catalog: CatalogStore;
   /** Services registered through `customProviders`; a stored custom MCP provider must not reuse one. */
@@ -66,6 +67,11 @@ export interface ConnectAppOptions {
    */
   trustProxyHeaders?: boolean;
   allowedCustomOAuth?: string[];
+  /**
+   * Variables to read `OAUTH_<SERVICE>_*` application OAuth clients from, such as the
+   * Worker env. Only services of `catalog` qualify, so a stored custom MCP server keeps its own client.
+   */
+  oauthClientEnvironment?: object;
   verifyRuntimeJwt?: RuntimeJwtVerifier;
   actionPolicy?: ActionPolicyService;
   registerStaticRoutes?: (app: Hono) => void;
@@ -150,7 +156,9 @@ export async function createConnectApp(options: ConnectAppOptions): Promise<Conn
     catalog,
     origin: options.publicOrigin,
     store: options.runtimeDatabase.oauthClientConfigStore,
+    clients: options.runtimeDatabase.providerClients,
     isCustomClientConfigAvailable: (service) => options.secretCodec.encrypted && isCustomClientConfigAllowed(service),
+    environmentClients: readOAuthClientEnvironment(options.oauthClientEnvironment ?? {}, options.catalog.providers),
   });
   const customMcp = new CustomMcpService({
     catalog,

@@ -9,7 +9,7 @@ import { queryParams } from "../../core/request.ts";
 import { providerUserAgent, ProviderRequestError, requiredInputString } from "../provider-runtime.ts";
 
 export const automApiBaseUrl = "https://api.autom.dev";
-export const automUsagePath = "/v1/usage";
+const automUsagePath = "/v1/usage";
 
 type AutomRequestPhase = "validate" | "execute";
 type AutomActionHandler = (input: Record<string, unknown>, context: ApiKeyProviderContext) => Promise<unknown>;
@@ -158,8 +158,9 @@ export const automActionHandlers: ProviderActionHandlers<"autom", AutomActionHan
       path: "/v1/bing/search",
       apiKey: context.apiKey,
       query: {
+        // The country goes as cc: Autom's Bing can answer 500 to mkt alone.
         query: requiredInputString(input.query, "query"),
-        mkt: optionalString(input.market),
+        cc: optionalString(input.country),
         page: optionalInteger(input.page),
         num: optionalInteger(input.numResults),
       },
@@ -259,7 +260,7 @@ export async function validateAutomCredential(
   };
 }
 
-export async function requestAutomJson(input: AutomRequestOptions): Promise<unknown> {
+async function requestAutomJson(input: AutomRequestOptions): Promise<unknown> {
   const url = buildAutomUrl(input.path, input.query ?? {});
   let response: Response;
   let payload: unknown;

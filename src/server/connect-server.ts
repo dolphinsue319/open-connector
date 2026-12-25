@@ -82,7 +82,7 @@ export async function preloadOptionalServerModules(): Promise<void> {
 /**
  * Dependencies required to construct the local connector server.
  */
-export interface IConnectServerOptions {
+interface IConnectServerOptions {
   customMcp?: CustomMcpService;
   network?: ProviderNetworkPolicy;
   providerHttpDispatch?: ProviderHttpDispatchOptions;
@@ -289,6 +289,7 @@ export class ConnectServer {
       "/",
       createMcpRoutes({
         catalog: this.options.catalog,
+        customMcp: this.options.customMcp,
         connections: this.options.connections,
         actions: this.options.actions,
         actionSearch: this.actionSearch,

@@ -6,8 +6,8 @@ import { defineProviderAction } from "../../core/provider-definition.ts";
 
 const service = "seedance";
 
-export const defaultSeedanceModel = "doubao-seedance-2-0-260128";
-export const fastSeedanceModel = "doubao-seedance-2-0-fast-260128";
+export const defaultSeedanceModel = "doubao-seedance-2-5-260628";
+const seedance26Model = "doubao-seedance-2-6-261215";
 
 const taskIdSchema = s.nonEmptyString("The opaque Seedance task identifier returned by the selected connection.");
 const modelSchema: JsonSchema = {
@@ -15,10 +15,10 @@ const modelSchema: JsonSchema = {
     s.nonEmptyString("The Seedance Model ID or Endpoint ID used for Seedance video generation."),
     defaultSeedanceModel,
   ),
-  examples: [defaultSeedanceModel],
+  examples: [defaultSeedanceModel, seedance26Model],
 };
-const resolutionSchema = s.stringEnum("The generated video resolution.", ["480p", "720p", "1080p"]);
-const omniReferenceTaskTypeSchema = s.stringEnum("Guide Seedance 2.5 when classifying an all-modal reference task.", [
+const resolutionSchema = s.stringEnum("The generated video resolution.", ["480p", "720p", "1080p", "4k"]);
+const omniReferenceTaskTypeSchema = s.stringEnum("Guide Seedance when classifying an all-modal reference task.", [
   "auto",
   "reference",
   "edit",
@@ -155,7 +155,7 @@ function terminalTaskSchema(state: "failed" | "cancelled" | "expired"): JsonSche
   );
 }
 
-export const seedanceTaskSchema: JsonSchema = s.oneOf(
+const seedanceTaskSchema: JsonSchema = s.oneOf(
   [
     processingTaskSchema,
     succeededTaskSchema,
@@ -170,7 +170,7 @@ const submitInputSchema = s.requireAnyProperty(
   s.actionInput(
     {
       model: modelSchema,
-      prompt: s.string("The video generation prompt.", { minLength: 1, maxLength: 1000 }),
+      prompt: s.string("The video generation prompt.", { minLength: 1, maxLength: 10000 }),
       omniReferenceTaskType: omniReferenceTaskTypeSchema,
       outputFormat: outputFormatSchema,
       images: s.array("Image inputs for Seedance.", imageSchema),
@@ -194,7 +194,7 @@ const submitInputSchema = s.requireAnyProperty(
       ratio: s.withDefault(ratioSchema, "adaptive"),
       duration: s.withDefault(
         s.integer(
-          "The video duration in seconds. Supported values depend on the selected model; -1 lets the model choose.",
+          "The video duration in seconds. Seedance 2.5 and 2.6 support 4 to 30 seconds or -1 (auto, required for edit mode).",
         ),
         5,
       ),

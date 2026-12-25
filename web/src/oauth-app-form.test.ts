@@ -40,6 +40,36 @@ function markupFor(auth: Extract<AuthDefinition, { type: "oauth2" }>, config?: O
 }
 
 describe("OAuthAppForm", () => {
+  it("selects the only existing Google app and hides the secret field when linking", () => {
+    const markup = markupFor(
+      {
+        ...bareAuth,
+        clientFields: [
+          { key: "clientSecret", label: "Client Secret", required: true, inputType: "password", secret: true },
+        ],
+      },
+      {
+        service: "googledrive",
+        configured: false,
+        clientId: null,
+        clientOptions: [
+          {
+            name: "My Google app",
+            id: "example",
+            clientId: "existing",
+            services: ["gmail"],
+            expectedRedirectUri: "http://localhost:3000/oauth/callback",
+          },
+        ],
+      },
+    );
+    expect(markup).toContain("My Google app");
+    expect(markup.match(/value="existing"/g)).toHaveLength(1);
+    expect(markup).toContain("Copy Client ID");
+    expect(markup).toContain("Used by Gmail");
+    expect(markup).not.toContain('type="password"');
+    expect(markup).toContain("Create a new Google client");
+  });
   it.each([undefined, null, [], ["https://www.googleapis.com/auth/gmail.send", "future:scope"]])(
     "preserves the saved scope selection when editing the same client: %j",
     (requestedScopes) => {
@@ -89,6 +119,21 @@ describe("OAuthAppForm", () => {
       extra: {},
       secretExtra: { cleared: "" },
     });
+  });
+
+  it("shows deployment-managed settings without offering save or reset", () => {
+    const markup = markupFor(bareAuth, {
+      service: "example",
+      configured: true,
+      configSource: "environment",
+      clientId: "env-app",
+      expectedRedirectUri: "https://example.com/callback",
+    });
+    expect(markup).toContain("Worker environment variables");
+    expect(markup).toContain("env-app");
+    expect(markup).toContain("https://example.com/callback");
+    expect(markup).not.toContain("<form");
+    expect(markup).not.toContain("<button");
   });
 
   it("walks the user through registering the provider OAuth app", () => {

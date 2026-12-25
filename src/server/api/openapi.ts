@@ -9,6 +9,7 @@ import {
   idempotencyKeyMaxBytes,
   idempotencyRetentionHours,
 } from "../actions/action-idempotency.ts";
+import { maxRedactInputPaths } from "../actions/run-log-summary.ts";
 import {
   oauthConnectionInput,
   apiKeyConnectionInput,
@@ -105,6 +106,13 @@ const actionFailureMetaSchema = jsonSchema.object(
 const oauthClientConfigRequestSchema = jsonSchema.object(
   {
     clientId: jsonSchema.string({ description: "OAuth app client id." }),
+    clientRef: jsonSchema.string({
+      description:
+        "Reuse a compatible client from clientOptions. The client ID must match. Only a bound service can rotate its secret.",
+    }),
+    clientName: jsonSchema.string({
+      description: "Create a new reusable Google client. Mutually exclusive with clientRef.",
+    }),
     clientSecret: jsonSchema.string({
       description:
         "OAuth app client secret. When updating the default app with the same clientId, omission preserves the stored secret. Required for a new confidential client.",
@@ -198,6 +206,11 @@ const catalogLocaleParameters = [
       "Weighted language preferences used only when locale is absent. The selected language is returned in Content-Language.",
   },
 ];
+
+const redactInputPathsProperty = jsonSchema.array(jsonSchema.string(), {
+  maxItems: maxRedactInputPaths,
+  description: `Optional JSON Pointers (RFC 6901) into input whose values the run log must hide, such as /sensitiveData/x_login. The run log stores [redacted] at each listed path whatever the key is called, hides all of an object or array a path points at, and replaces any logged output string that contains a string found there. A path that points at nothing is ignored. The action receives input unchanged and never sees this list, and the list is not part of the Idempotency-Key request identity. A value that is not an array of at most ${maxRedactInputPaths} JSON Pointer strings returns 400 invalid_input before the action runs.`,
+});
 
 const namedConnectionProperties = {
   connectionName: jsonSchema.string({ description: namedConnectionDescription }),
@@ -495,8 +508,22 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
       type: "array",
       items: { $ref: "#/components/schemas/OAuthClientConfigSummary" },
     }),
+    "/api/oauth/clients/{id}": {
+      delete: {
+        tags: ["OAuth"],
+        summary: "Delete an unused reusable OAuth client.",
+        parameters: [{ name: "id", in: "path", required: true, schema: jsonSchema.string() }],
+        responses: {
+          200: jsonResponse(jsonSchema.requiredObject("Deleted client", { id: jsonSchema.string() })),
+          400: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
+          409: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
+        },
+      },
+    },
     "/api/oauth/configs/{service}": createOAuthConfigPath(),
     "/api/oauth/authorizations": createOAuthAuthorizationPath(),
+    "/api/oauth/authorizations/batch": createOAuthAuthorizationBatchPath(false),
+    "/api/oauth/authorizations/batch/preview": createOAuthAuthorizationBatchPath(true),
     "/api/runtime-tokens": createRuntimeTokensPath(),
     "/api/runtime-tokens/{id}": createRuntimeTokenPath(),
     "/api/oauth-clients": createOAuthClientsPath(),
@@ -1034,6 +1061,9 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
             authType: jsonSchema.string({ description: "Connection authentication type." }),
             configured: jsonSchema.boolean({ description: "Whether the provider is connected." }),
             notion: notionConnectionSchema,
+            sharedWith: jsonSchema.array(jsonSchema.string(), {
+              description: "Other services using the same grant. Console only.",
+            }),
             oauthAuthorizationId: jsonSchema.string({
               description: "Completed OAuth consent state. Omitted for legacy and non-OAuth connections.",
             }),
@@ -1076,6 +1106,16 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
             customClientAvailable: jsonSchema.boolean({
               description: "Whether the console may use a connection-scoped OAuth client for this provider.",
             }),
+            clientRef: jsonSchema.string({ description: "Current client selection for the admin console." }),
+            clientOptions: jsonSchema.array(
+              jsonSchema.requiredObject("Compatible clients, listed only in the admin console.", {
+                id: jsonSchema.string(),
+                name: jsonSchema.string(),
+                clientId: jsonSchema.string(),
+                services: jsonSchema.array(jsonSchema.string()),
+                expectedRedirectUri: jsonSchema.string(),
+              }),
+            ),
             clientId: jsonSchema.nullable(jsonSchema.string({ description: "Configured OAuth client id." })),
             expectedRedirectUri: jsonSchema.string({
               description:
@@ -1095,6 +1135,12 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
             effectiveScopes: jsonSchema.array(jsonSchema.string(), {
               description: "Scopes the runtime will include in new authorization requests.",
             }),
+            configSource: jsonSchema.nullable(
+              jsonSchema.stringEnum(
+                "Where the effective client comes from: OAUTH_<SERVICE>_* deployment variables, or the config stored through this API; null when none is configured.",
+                ["environment", "stored"],
+              ),
+            ),
           },
           {
             required: [
@@ -1107,6 +1153,7 @@ export function createOpenApiDocument(options: OpenApiDocumentOptions = {}): Ope
               "auth",
               "requestedScopes",
               "effectiveScopes",
+              "configSource",
             ],
             description: "OAuth client config summary safe for the local console.",
           },
@@ -2017,7 +2064,7 @@ function createConnectionPath(): Record<string, unknown> {
                 service: jsonSchema.string(),
                 configured: { const: false, type: "boolean" },
                 revoked: jsonSchema.stringEnum(
-                  "What the disconnect did about token revocation at the provider: done (the provider accepted the revocation request), failed (it refused or could not be reached; the credential is deleted here regardless), unsupported (no supported revocation protocol, no OAuth token held, or a SaaS connection) or skipped (the request body did not set revoke: true, the default).",
+                  "What the disconnect did about token revocation at the provider: done (the provider accepted the revocation request), failed (it refused or could not be reached; the credential is deleted here regardless), unsupported (no supported revocation protocol, no OAuth token held, or a SaaS connection) or skipped (the request body did not set revoke: true, the default, or another connection may share the grant or Google account).",
                   ["done", "failed", "unsupported", "skipped"],
                 ),
               },
@@ -2029,6 +2076,73 @@ function createConnectionPath(): Record<string, unknown> {
           ],
         }),
         404: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
+      },
+    },
+  };
+}
+
+function createOAuthAuthorizationBatchPath(preview: boolean): Record<string, unknown> {
+  const strings = jsonSchema.array(jsonSchema.string());
+  const fields: Record<string, JsonSchema> = {
+    services: jsonSchema.array(
+      jsonSchema.object({ service: jsonSchema.string(), authorizationOptionIds: strings }, { required: ["service"] }),
+      { description: "Choose 1 to 32 different services. Omitted scopes use client defaults." },
+    ),
+    connectionName: jsonSchema.string({ description: "Defaults to default. Shared services require unused names." }),
+  };
+  if (preview)
+    fields.sharedGroups = jsonSchema.array(strings, {
+      description:
+        "Compatible new Gmail, Drive and Sheets connections or all existing members of one grant. Omit for separate sign-ins.",
+    });
+  const selection = jsonSchema.object(fields, { required: ["services"] });
+  const planId = jsonSchema.string({ description: "A single-use preview bound to this administrator session." });
+  return {
+    post: {
+      tags: ["OAuth"],
+      summary: preview
+        ? "Preview combined permissions before sharing an OAuth grant."
+        : "Start independent sign-ins or confirm an OAuth preview.",
+      description:
+        "Sign-ins run in sequence. A shared group stores one grant and all members receive the combined permissions. Revoking Google access can affect other sign-ins.",
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: preview
+              ? selection
+              : { oneOf: [selection, jsonSchema.requiredObject("Confirm the reviewed plan.", { planId })] },
+          },
+        },
+      },
+      responses: {
+        200: jsonResponse(
+          preview
+            ? jsonSchema.requiredObject("Review the scopes requested by each sign-in.", {
+                planId,
+                groups: jsonSchema.array(
+                  jsonSchema.requiredObject("One sign-in.", {
+                    services: strings,
+                    requestedScopes: strings,
+                    renewal: jsonSchema.boolean({ description: "Updates an existing grant in place." }),
+                  }),
+                ),
+              })
+            : jsonSchema.requiredObject("OAuth batch authorization start response.", {
+                authorizationUrl: jsonSchema.string(),
+                signIns: jsonSchema.array(
+                  jsonSchema.requiredObject("One sign-in.", {
+                    state: jsonSchema.string({
+                      description: "Reported as oauthAuthorizationId by the connections this sign-in creates.",
+                    }),
+                    services: strings,
+                  }),
+                ),
+              }),
+        ),
+        400: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
+        404: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
+        409: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
       },
     },
   };
@@ -2125,6 +2239,7 @@ function createOAuthConfigPath(): Record<string, unknown> {
         200: jsonResponse({ $ref: "#/components/schemas/OAuthClientConfigSummary" }),
         400: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
         404: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
+        409: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
       },
     },
     delete: {
@@ -2144,6 +2259,7 @@ function createOAuthConfigPath(): Record<string, unknown> {
           ),
         ),
         404: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
+        409: jsonResponse({ $ref: "#/components/schemas/ErrorResponse" }),
       },
     },
   };
@@ -2215,6 +2331,7 @@ function actionRunBody(input: JsonSchema, description: string): Record<string, u
         schema: jsonSchema.object(
           {
             input,
+            redactInputPaths: redactInputPathsProperty,
             ...namedConnectionProperties,
           },
           { description },
@@ -2233,7 +2350,10 @@ function actionRunResponses(output: JsonSchema): Record<string, unknown> {
     403: jsonResponse(failure, "authorization_failed."),
     404: jsonResponse(failure, "unknown_action or connection_not_found."),
     409: jsonResponse(failure, idempotencyConflictDescription),
-    413: jsonResponse(failure, "The provider response exceeded the runtime size limit, or the upstream answered 413."),
+    413: jsonResponse(
+      failure,
+      "The JSON request body or provider response exceeded the runtime size limit, or the upstream answered 413.",
+    ),
     429: jsonResponse(failure),
     500: jsonResponse(failure),
     501: jsonResponse(failure),
